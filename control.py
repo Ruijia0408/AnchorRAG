@@ -354,7 +354,7 @@ def _dl_worker(ids: list[str], mirror: bool) -> None:
             dest.parent.mkdir(parents=True, exist_ok=True)
             part = dest.with_suffix(dest.suffix + '.part')
             offset = part.stat().st_size if part.is_file() else 0
-            headers = {'User-Agent': 'LocalRAG/1.0'}
+            headers = {'User-Agent': 'AnchorRAG/1.0'}
             if offset > 0:
                 headers['Range'] = f'bytes={offset}-'
             req = urllib.request.Request(url, headers=headers)
@@ -1009,7 +1009,7 @@ def _tint_window(dark: bool = False, wait: float = 0) -> bool:
                 if u32.IsWindowVisible(hwnd):
                     buf = ctypes.create_unicode_buffer(128)
                     u32.GetWindowTextW(hwnd, buf, 128)
-                    if 'LocalRAG' in buf.value:
+                    if 'AnchorRAG' in buf.value or 'LocalRAG' in buf.value:
                         found.append(hwnd)
                 return True
 

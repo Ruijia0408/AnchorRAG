@@ -918,7 +918,7 @@ async function openModelWizard(isFirstRun = false) {
     const sz = it.size_mb >= 1024 ? (it.size_mb / 1024).toFixed(1) + ' GB' : it.size_mb + ' MB';
     return `<label class="modelRow ${it.installed ? 'done' : ''}"><input type="checkbox" class="dlPick" value="${esc(it.id)}" ${checked} ${dis}><div class="grow"><div class="between"><b>${esc(it.name)}</b>${badge}</div><small>${esc(it.desc)} · 约 ${sz}</small></div></label>`;
   }).join('');
-  const title = isFirstRun ? '欢迎使用 LocalRAG · 模型准备' : '模型管理与下载';
+  const title = isFirstRun ? '欢迎使用 AnchorRAG · 模型准备' : '模型管理与下载';
   const footHtml = isFirstRun
     ? `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('skipSetup', '稍后再说', '', 'white')}${btn('dlRunBtn', '开始后台下载', 'download', 'green')}</div>`
     : `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('close', '放到后台', '', 'white')}${btn('dlRunBtn', '下载所选模型', 'download', 'green')}</div>`;

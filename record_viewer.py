@@ -12,7 +12,7 @@ import personal as repo
 class Viewer:
     def __init__(self, w: tk.Tk):
         self.w = w
-        w.title('LocalRAG  ·  记忆与经验')
+        w.title('AnchorRAG  ·  记忆与经验')
         w.geometry('1030x685')
         w.minsize(855, 575)
         w.configure(bg='#f3f6fa')

@@ -148,7 +148,7 @@
     panel.innerHTML = `<div class="wbShell">
       <div class="wbSide">
         <div class="wbBrand">
-          <span class="bTitle"><img src="/logo.svg" alt="">LocalRAG</span>
+          <span class="bTitle"><img src="/logo.svg" alt="">AnchorRAG</span>
           <div class="line">
             <button type="button" class="icon" id="themeToggleBtn" title="${theme === 'dark' ? '切换浅色模式' : '切换暗色模式'}" aria-label="切换主题">${theme === 'dark' ? SUN_SVG : MOON_SVG}</button>
             <button type="button" class="icon" data-do="refresh" title="刷新" aria-label="刷新">${I('refresh-cw', 'sm')}</button>

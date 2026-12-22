@@ -1,6 +1,6 @@
-# LocalRAG — 本地多模态课程知识库与 MCP 服务
+# AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-**LocalRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  
+**AnchorRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  
 它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（Antigravity / Claude / Cursor / Codex）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
 
 ---
@@ -37,8 +37,8 @@
 ### 第 1 步：一键初始化环境
 确保已安装 **Python 3.10+**（安装时勾选 *Add Python to PATH*），然后：
 ```powershell
-git clone https://github.com/Ruijia0408/LocalRAG.git
-cd LocalRAG
+git clone https://github.com/Ruijia0408/AnchorRAG.git
+cd AnchorRAG
 .\setup.ps1
 # 如果需要音视频转写与在线课程下载，改用：
 # .\setup.ps1 -WithMedia
@@ -71,8 +71,8 @@ cd LocalRAG
 {
   "mcpServers": {
     "local_rag": {
-      "command": "C:/path/to/LocalRAG/.venv/Scripts/python.exe",
-      "args": ["-X", "utf8", "C:/path/to/LocalRAG/rag.py"],
+      "command": "C:/path/to/AnchorRAG/.venv/Scripts/python.exe",
+      "args": ["-X", "utf8", "C:/path/to/AnchorRAG/rag.py"],
       "env": { "PYTHONUTF8": "1" }
     }
   }
@@ -86,7 +86,7 @@ cd LocalRAG
 ## 目录结构
 
 ```text
-LocalRAG/
+AnchorRAG/
 ├── dbcore.py               # 统一路径、SQLite WAL 连接工厂与原子 I/O 基础设施
 ├── rag.py                  # MCP 服务端与混合检索引擎入口（含内存 BM25/矩阵缓存）
 ├── control.py              # 本地桌面管理中心后端（仅 127.0.0.1）
