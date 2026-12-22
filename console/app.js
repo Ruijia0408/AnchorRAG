@@ -431,14 +431,54 @@ function wireDrop() {
   }
 }
 
+const GUIDE_STEPS = [
+  ['1', '准备本地模型', '按本机硬件推荐一键后台下载检索与视觉模型，支持断点续传。', 'modelWizard', '打开模型管理 →'],
+  ['2', '导入课程资料', '拖入 PDF / PPT / 图片 / 音视频，或通过视频链接直接归入对应知识库。', 'importHub', '去导入资料 →'],
+  ['3', '本地建立索引', '点上方「立即处理」或等接电空闲自动推进，完成文本与视觉结构核验。', 'progress', '查看处理进度 →'],
+  ['4', '接入 AI 使用', '将生成的 MCP 配置接入客户端，在「输出样式」一键复制整理指令发给 AI。', 'go', '配置输出样式 →', 'data-v="style"'],
+];
+
+function guideDismissed() {
+  try { return localStorage.getItem('anchorrag_guide_dismissed') === '1'; } catch (_) { return false; }
+}
+
+function guideStepsHtml() {
+  return `<div class="guideSteps">${GUIDE_STEPS.map(([n, title, desc, action, cta, extra = '']) =>
+    `<button type="button" class="guideStep" data-do="${action}" ${extra}><span class="stepNum">${n}</span><b>${esc(title)}</b><small>${esc(desc)}</small><span class="guideGo">${esc(cta)}</span></button>`
+  ).join('')}</div>`;
+}
+
+function guideCard() {
+  if (guideDismissed()) return '';
+  return `<section class="panel guideCard" id="guideCard">
+    <div class="between">
+      <div><h2>初次使用 · 4 步上手流程</h2><p class="sub">所有资料留在本机处理，只需按以下四步即可让 AI 精准读取你的知识库</p></div>
+      ${btn('dismissGuide', '我知道了，不再显示', 'check', 'white')}
+    </div>
+    ${guideStepsHtml()}
+  </section>`;
+}
+
+function openGuideModal() {
+  modal(
+    'AnchorRAG 使用流程指引',
+    `<p class="sub">按以下 4 步即可完成本地多模态知识库搭建，并在 AI 客户端中精准检索与整理课程资料：</p>
+     ${guideStepsHtml()}
+     <div class="notice gap"><b>小贴士：</b>日常问答直接让 AI 调用 <code>search</code>；单章/单份讲义优先用 <code>read_pages</code> 轻量直读；整门课跨文件建档用 <code>full_start</code>。资料均保存在本地 <code>Documents/</code> 目录，随时可在文件管理器中整理。</div>`,
+    btn('close', '关闭', '', 'green'),
+    true
+  );
+}
+
 function home() {
   const pendingInbox = C().inbox.length;
   const inboxBar = pendingInbox
     ? `<div class="inboxBar"><span>投递箱有 <b>${pendingInbox}</b> 份待确认或待处理资料</span><div class="line">${btn('inbox', '查看投递箱', 'inbox', 'white')}${btn('shelfFolder', '打开目录', 'folder-open', 'white', keyAttr(inbox))}</div></div>`
     : '';
   mainTarget().innerHTML =
-    pagehead('知识库总览', '', btn('new', '新建知识库', 'plus', 'white') + btn('importHub', '导入资料', 'upload', 'green'))
+    pagehead('知识库总览', '', btn('guideModal', '使用指引', 'info', 'white') + btn('new', '新建知识库', 'plus', 'white') + btn('importHub', '导入资料', 'upload', 'green'))
     + `<section class="panel hero heroFull">${hero()}</section>`
+    + guideCard()
     + inboxBar
     + libraryCards()
     + '<div class="dropStrip" data-drop="auto">拖入文件到此处自动归类，或点右上角「导入资料」选择课程与视频链接</div>';
@@ -725,7 +765,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.1.0')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.2.0')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -997,7 +1037,13 @@ async function act(el) {
 
   switch (a) {
     case 'progress': return detailProgress();
-    case 'go': return go(v);
+    case 'guideModal': return openGuideModal();
+    case 'dismissGuide': {
+      try { localStorage.setItem('anchorrag_guide_dismissed', '1'); } catch (_) {}
+      $('#guideCard')?.remove();
+      return say('已收起初次使用提醒，随时可点右上角「使用指引」重新查看');
+    }
+    case 'go': if (dlg.open) dlg.close(); return go(v);
     case 'refresh': return refresh(true);
     case 'index': return modal('立即处理', '<p>手动处理会立即归档投递箱资料、建立索引、转写音视频、识别关键帧、提取结构、独立复查并补标文字颜色，可能长时间占用 GPU。此次不等待接电、空闲和低负载。可随时暂停。</p>', btn('close', '取消') + btn('manual', '立即处理', 'play', 'green'));
     case 'manual': manual = await api('index'); dlg.close(); go('home'); return;

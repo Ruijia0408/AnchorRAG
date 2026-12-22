@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+### Added
+- **First-Time Onboarding Guide (`console/app.js`, `console/v6.css`)**:
+  - Added an interactive 4-step quick-start guide card on the Overview page (prepare models → import materials → build local index → connect AI client & copy output style prompt), with one-click shortcuts to each step and a persistent "我知道了，不再显示" dismiss option.
+  - Added a persistent "使用指引" button in the Overview header and System Settings to reopen the full workflow guide modal at any time.
+
 ## [1.1.0] - 2026-12-22
 
 ### Added
