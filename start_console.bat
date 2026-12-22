@@ -1,0 +1,9 @@
+@echo off
+chcp 65001 >nul
+set "ROOT=%~dp0"
+if exist "%ROOT%.venv\Scripts\python.exe" (
+    set "PY=%ROOT%.venv\Scripts\python.exe"
+) else (
+    set "PY=python"
+)
+"%PY%" -X utf8 "%ROOT%control.py"

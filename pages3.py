@@ -1,0 +1,450 @@
+"""Loss-aware extraction, local caches, classification and review policy."""
+from __future__ import annotations
+
+import functools
+import io
+import json
+import os
+import posixpath
+import re
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+import cv2
+import numpy as np
+from PIL import Image, ImageOps
+
+from dbcore import compact_text, pack_json, sha256_bytes
+from localvision import Batch
+from source import *  # noqa: F401,F403 — preserve wildcard exports for callers
+
+store = cache / 'qwen-v1'
+store.mkdir(exist_ok=True)
+
+_BADGE_RE = re.compile(r'重点|考点|难点|回顾|了解|必掌握|熟练掌握|★|☆')
+_PUA_RE = re.compile(r'[\ufffd\ue000-\uf8ff]')
+_WS_RE = re.compile(r'\s+')
+mathpat = re.compile(r'[≠≈≥≤∑∫∂√∞±∇∏∈∝α-ω=^]|[A-Za-z]\s*[/×*]\s*[A-Za-z]|公式|推导|定理|矩阵|电路图|如图')
+
+_EMPTY_CUES = {'flags': [], 'badges': [], 'img_cov': 0.0, 'diag_curves': 0, 'colored_boxes': 0}
+_IMAGE_CUES = {'flags': ['pure_image'], 'badges': [], 'img_cov': 1.0, 'diag_curves': 0, 'colored_boxes': 0}
+
+
+def sha(data: bytes) -> str:
+    return sha256_bytes(data)
+
+
+def packed(obj) -> bytes:
+    return pack_json(obj)
+
+
+def compact(text: str) -> str:
+    return compact_text(text)
+
+
+def split_text(path: Path) -> list[str]:
+    return _blocks(str(path), key(path))
+
+
+@functools.lru_cache(10)
+def _blocks(name: str, h: str) -> list[str]:
+    p = Path(name)
+    if p.suffix.lower() == '.docx':
+        import docx
+
+        doc = docx.Document(p)
+        parts = [
+            b.text if hasattr(b, 'text') else '\n'.join(' | '.join(c.text for c in r.cells) for r in b.rows)
+            for b in doc.iter_inner_content()
+        ]
+        body = '\n'.join(parts)
+    else:
+        body = text(p)
+    blocks = []
+    while len(body) > 3500:
+        pos = max(body.rfind('\n', 1800, 3500), body.rfind('。', 1800, 3500))
+        pos = pos + 1 if pos >= 0 else 3500
+        blocks.append(body[:pos])
+        body = body[pos:]
+    blocks.append(body)
+    return blocks
+
+
+@functools.lru_cache(64)
+def word_has_media(path: Path, h: str) -> bool:
+    with zipfile.ZipFile(path) as zf:
+        xml = zf.read('word/document.xml')
+        return any(
+            marker in xml
+            for marker in (
+                b'<w:drawing', b'<m:oMath', b'<w:pict',
+                b'<w:object', b'<w:footnoteReference', b'<w:txbxContent',
+            )
+        )
+
+
+def visual(path: Path) -> bool:
+    suffix = path.suffix.lower()
+    return suffix in images | {'.pptx', '.pdf'} or (suffix == '.docx' and word_has_media(path, key(path)))
+
+
+def as_visual(path: Path) -> Path:
+    if path.suffix.lower() != '.docx':
+        return path
+    dest = store / f'{key(path)}.word.pdf'
+    if dest.exists():
+        return dest
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    try:
+        app = win32com.client.DispatchEx('Word.Application')
+        old_update = None
+        try:
+            app.Visible = False
+            app.DisplayAlerts = 0
+            app.AutomationSecurity = 3
+            old_update = app.Options.UpdateLinksAtOpen
+            app.Options.UpdateLinksAtOpen = False
+            doc = app.Documents.Open(
+                str(path), ReadOnly=True, AddToRecentFiles=False, ConfirmConversions=False, Visible=False
+            )
+            try:
+                temp = store / f'{uuid.uuid4().hex}.pdf'
+                doc.ExportAsFixedFormat(str(temp), 17)
+                os.replace(temp, dest)
+            finally:
+                doc.Close(0)
+        finally:
+            if old_update is not None:
+                app.Options.UpdateLinksAtOpen = old_update
+            app.Quit(0)
+    finally:
+        pythoncom.CoUninitialize()
+    return dest
+
+
+def length(path: Path) -> int:
+    return count(as_visual(path)) if visual(path) else len(split_text(path))
+
+
+def target(zf: zipfile.ZipFile, name: str, rel: str | None = None, end: str = '') -> str | None:
+    folder, filename = posixpath.split(name)
+    rels_path = posixpath.join(folder, '_rels', f'{filename}.rels')
+    for node in ET.fromstring(zf.read(rels_path)):
+        if (rel and node.get('Id') == rel) or (end and node.get('Type', '').endswith(end)):
+            return posixpath.normpath(posixpath.join(folder, node.get('Target'))).lstrip('/')
+    return None
+
+
+@functools.lru_cache(5)
+def notes(path: Path, h: str) -> list[str]:
+    with zipfile.ZipFile(path) as zf:
+        names = set(zf.namelist())
+        doc = 'ppt/presentation.xml'
+        out = []
+        for slide in ET.fromstring(zf.read(doc)).findall('.//{*}sldIdLst/{*}sldId'):
+            rel = next(v for k, v in slide.attrib.items() if k.endswith('}id'))
+            slide_path = target(zf, doc, rel)
+            rels_name = posixpath.join(posixpath.dirname(slide_path), '_rels', f'{posixpath.basename(slide_path)}.rels')
+            note_path = target(zf, slide_path, end='/notesSlide') if rels_name in names else None
+            words = []
+            if note_path:
+                for shape in ET.fromstring(zf.read(note_path)).iterfind('.//{*}sp'):
+                    ph = shape.find('.//{*}ph')
+                    if ph is not None and ph.get('type') in ('sldNum', 'hdr', 'ftr', 'dt', 'sldImg'):
+                        continue
+                    words.extend(node.text or '' for node in shape.iterfind('.//{*}t'))
+            out.append(' '.join(words))
+        return out
+
+
+def display(path: Path, page_no: int, edge: int = 2000) -> bytes:
+    return render(as_visual(path), page_no, edge)
+
+
+def _has_diagram(page) -> bool:
+    """Distinguish real vector diagrams/curves from ordinary rules, borders, callout boxes and table lines."""
+    area = max(1.0, page.rect.get_area())
+    complex_ops = 0
+    rects = 0
+    for g in page.get_drawings():
+        items = g.get('items') or []
+        if g.get('type') == 'f' and len(items) == 1 and items[0][0] == 're' and g['rect'].get_area() > 0.95 * area:
+            continue
+        for it in items:
+            op = it[0]
+            if op in ('c', 'qu'):
+                complex_ops += 1
+            elif op == 'l':
+                p1, p2 = it[1], it[2]
+                if abs(p1.x - p2.x) >= 2.5 and abs(p1.y - p2.y) >= 2.5:
+                    complex_ops += 1
+            elif op == 're':
+                rects += 1
+        if complex_ops >= 4:
+            return True
+    return rects >= 45
+
+
+def _has_figure(page) -> bool:
+    """Ignore tiny 1px spacers/decorative icons; flag genuine embedded figures."""
+    area = max(1.0, page.rect.get_area())
+    for img in page.get_image_info():
+        w, h = img.get('width', 0), img.get('height', 0)
+        bbox = img.get('bbox')
+        box_area = abs((bbox[2] - bbox[0]) * (bbox[3] - bbox[1])) if bbox and len(bbox) == 4 else w * h
+        if w >= 48 and h >= 48 and box_area >= 0.006 * area:
+            return True
+    return False
+
+
+def scan_cues(page, native: str | None = None) -> dict:
+    """Zero-GPU heuristic visual cue scanner for slides/PDFs."""
+    w, h = page.rect.width, page.rect.height
+    area = max(1.0, w * h)
+    txt = page.get_text('text') if native is None else native
+    nonspace = len(_WS_RE.sub('', txt))
+    pure_image = nonspace < 25
+    pua_garble = bool(_PUA_RE.search(txt))
+
+    img_area = 0.0
+    for im in page.get_image_info():
+        bb = im.get('bbox')
+        if bb and len(bb) == 4 and im.get('width', 0) >= 48 and im.get('height', 0) >= 48:
+            img_area += abs((bb[2] - bb[0]) * (bb[3] - bb[1]))
+    figure_heavy = (img_area / area) >= 0.30
+
+    diag_curves = 0
+    colored_boxes = 0
+    corner_shapes = 0
+    for g in page.get_drawings():
+        items = g.get('items') or []
+        rr = g['rect']
+        ra = rr.get_area()
+        if g.get('type') == 'f' and len(items) == 1 and items[0][0] == 're' and ra > 0.95 * area:
+            continue
+        fill = g.get('fill')
+        if fill and len(fill) >= 3:
+            sat = max(fill[:3]) - min(fill[:3])
+            if sat > 0.12 and area * 0.002 < ra < area * 0.60:
+                if rr.y0 < h * 0.28 and rr.x0 > w * 0.65:
+                    corner_shapes += 1
+                elif ra > area * 0.004:
+                    colored_boxes += 1
+        for it in items:
+            op = it[0]
+            if op in ('c', 'qu'):
+                diag_curves += 1
+            elif op == 'l' and abs(it[1].x - it[2].x) >= 2.5 and abs(it[1].y - it[2].y) >= 2.5:
+                diag_curves += 1
+    vector_heavy = diag_curves >= 25 or (diag_curves >= 12 and nonspace < 150)
+
+    badges = []
+    red_spans = 0
+    for bl in page.get_text('dict').get('blocks', []):
+        for ln in bl.get('lines', []):
+            for sp in ln.get('spans', []):
+                t = sp.get('text', '').strip()
+                if not t:
+                    continue
+                c = sp.get('color', 0)
+                r, g_ch, b = (c >> 16) & 255, (c >> 8) & 255, c & 255
+                bb = sp.get('bbox', [0, 0, 0, 0])
+                if ((bb[1] < h * 0.25 and len(t) <= 24) or (bb[1] < h * 0.28 and bb[0] > w * 0.62)) and _BADGE_RE.search(t):
+                    if t not in badges:
+                        badges.append(t[:16])
+                if r > 160 and r - max(g_ch, b) > 60:
+                    red_spans += 1
+
+    flags = []
+    if pure_image:
+        flags.append('pure_image')
+    if figure_heavy:
+        flags.append('figure_heavy')
+    if vector_heavy:
+        flags.append('vector_heavy')
+    if pua_garble:
+        flags.append('pua_garble')
+    if badges or (corner_shapes > 0 and nonspace > 0):
+        flags.append('star_icon')
+    if colored_boxes >= 1 or red_spans >= 2:
+        flags.append('color_highlight')
+    return {
+        'flags': flags,
+        'badges': badges,
+        'img_cov': round(img_area / area, 3),
+        'diag_curves': diag_curves,
+        'colored_boxes': colored_boxes,
+    }
+
+
+def page_cues(path: Path, page_no: int) -> dict:
+    """Cached zero-GPU visual cue lookup for a single page."""
+    if not visual(path):
+        return dict(_EMPTY_CUES, flags=[], badges=[])
+    if path.suffix.lower() in images:
+        return dict(_IMAGE_CUES, flags=['pure_image'], badges=[])
+    h = key(path)
+    cpath = store / f'{h}-{path.suffix.lower()}-{page_no}.cues2'
+    if cpath.is_file():
+        try:
+            return json.loads(cpath.read_bytes())
+        except Exception:
+            pass
+    with fitz.open(pdf(as_visual(path))) as doc:
+        res = scan_cues(doc[page_no - 1])
+    atomic(cpath, packed(res))
+    return res
+
+
+def bulk_cues(path: Path, page_list) -> dict[int, dict]:
+    """Open PDF once to scan/load zero-GPU visual cues for a range of pages."""
+    if not visual(path):
+        return {pg: dict(_EMPTY_CUES, flags=[], badges=[]) for pg in page_list}
+    if path.suffix.lower() in images:
+        return {pg: dict(_IMAGE_CUES, flags=['pure_image'], badges=[]) for pg in page_list}
+    h = key(path)
+    suf = path.suffix.lower()
+    out: dict[int, dict] = {}
+    missing = []
+    for pg in page_list:
+        cpath = store / f'{h}-{suf}-{pg}.cues2'
+        if cpath.is_file():
+            try:
+                out[pg] = json.loads(cpath.read_bytes())
+                continue
+            except Exception:
+                pass
+        missing.append(pg)
+    if missing:
+        with fitz.open(pdf(as_visual(path))) as doc:
+            for pg in missing:
+                res = scan_cues(doc[pg - 1])
+                atomic(store / f'{h}-{suf}-{pg}.cues2', packed(res))
+                out[pg] = res
+    if len(out) >= 6:
+        icon_only = [pg for pg, r in out.items() if 'star_icon' in r.get('flags', []) and not r.get('badges')]
+        if len(icon_only) / len(out) > 0.50:
+            for pg in icon_only:
+                out[pg] = dict(out[pg], flags=[f for f in out[pg]['flags'] if f != 'star_icon'])
+    return out
+
+
+def _perceptual_hash(png_bytes: bytes) -> str:
+    gray = np.asarray(Image.open(io.BytesIO(png_bytes)).convert('L').resize((32, 32)), dtype=np.float32)
+    freq = cv2.dct(gray)[:8, :8]
+    return np.packbits(freq > np.median(freq)).tobytes().hex()
+
+
+def extract(path: Path, page_no: int) -> dict:
+    import structure
+
+    file_hash = key(path)
+    saved = structure.lookup(path, file_hash, page_no)
+    if saved:
+        return saved
+    meta = store / f'{file_hash}-{path.suffix.lower()}-{page_no}.r3'
+    if meta.exists():
+        base_path = store / f'{meta.read_text()}.base'
+        if base_path.exists():
+            return json.loads(base_path.read_bytes())
+
+    native = ''
+    extra = ''
+    mixed = draw = bad = False
+    ph = ''
+    is_vis = visual(path)
+    rendered_1800: bytes | None = None
+
+    if not is_vis:
+        native = split_text(path)[page_no - 1]
+        raw = b'text'
+    elif path.suffix.lower() in images:
+        with Image.open(path) as im:
+            rgb = ImageOps.exif_transpose(im).convert('RGBA')
+            raw = sha(repr(rgb.size).encode() + rgb.tobytes()).encode()
+        mixed = True
+        bad = bool(_PUA_RE.search(native))
+    else:
+        with fitz.open(pdf(as_visual(path))) as doc:
+            page = doc[page_no - 1]
+            native = page.get_text(sort=True)
+            draw = _has_diagram(page) or bool(page.first_annot)
+            mixed = _has_figure(page)
+            annotations = [a.info.get('content', '') for a in page.annots()]
+            extra = '\n'.join(annotations)
+            if path.suffix.lower() == '.pptx':
+                extra += '\n' + notes(path, file_hash)[page_no - 1]
+            bad = bool(_PUA_RE.search(native))
+            if mixed or draw or bad or len(native.strip()) < 20:
+                raw = render_page_obj(page, 2600)
+                raw += b''.join(x['digest'] for x in page.get_image_info(hashes=True))
+                rendered_1800 = render_page_obj(page, 1800)
+            else:
+                raw = b'pdf-text'
+
+    uid = sha(raw + packed([native, extra, draw, mixed]))
+    base_path = store / f'{uid}.base'
+    if base_path.exists():
+        atomic(meta, uid.encode())
+        return json.loads(base_path.read_bytes())
+
+    need_vis = is_vis and (mixed or draw or bad or not native.strip())
+    if need_vis:
+        png_data = rendered_1800 if rendered_1800 is not None else display(path, page_no, 1800)
+        ph = _perceptual_hash(png_data)
+
+    value = '\n'.join(v for v in (native.strip(), extra.strip()) if v)
+    obj = {
+        'uid': uid,
+        'visual': is_vis,
+        'native': native,
+        'extra': extra.strip(),
+        'text': value,
+        'draw': draw,
+        'mixed': mixed,
+        'bad': bad,
+        'ph': ph,
+        'error': '',
+    }
+    atomic(base_path, packed(obj))
+    atomic(meta, uid.encode())
+    return obj
+
+
+def needs_vision(obj: dict) -> bool:
+    return bool(obj['visual'] and (obj['mixed'] or obj['draw'] or obj['bad'] or not obj['native'].strip()))
+
+
+def first_pass(path: Path, page_no: int, uid: str, batch: Batch, guard=None) -> str | None:
+    import structure
+
+    outline_path = store / f'{uid}.{batch.model}.outline'
+    if outline_path.is_file():
+        return outline_path.read_text('utf-8')
+    body = batch.qwen(display(path, page_no, 1800), 'structure', guard=guard)
+    if body:
+        structure.parse(body)
+        if guard:
+            guard()
+        atomic(outline_path, body.encode('utf-8'))
+    return body
+
+
+def classify(path: Path, page_no: int, r: dict, batch) -> dict:
+    has_math = bool(mathpat.search(r['text']))
+    why = []
+    if needs_vision(r):
+        why.append('千问结构尚未就绪，核对整页')
+    if has_math and r['visual']:
+        why.append('数学或图示')
+    return {
+        'route': 'image' if why else 'text',
+        'why': why,
+        'label': '',
+        'review': bool(why or has_math),
+    }

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "local_rag": {
+      "command": "C:/path/to/LocalRAG/.venv/Scripts/python.exe",
+      "args": [
+        "-X",
+        "utf8",
+        "C:/path/to/LocalRAG/rag.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}

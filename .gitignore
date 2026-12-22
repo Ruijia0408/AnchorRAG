@@ -1,0 +1,40 @@
+# Python & Virtual Environments
+.venv/
+venv/
+runtime/
+packages/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local user data, databases, caches & logs (NEVER commit private study materials)
+knowledge.sqlite
+knowledge.sqlite-wal
+knowledge.sqlite-shm
+Archive/
+Background/
+Memory/
+Experience/
+Reports/
+
+# Keep Documents folder skeleton and sample guide, ignore all user documents
+Documents/*
+!Documents/00_自动归类/
+!Documents/示例课程/
+Documents/00_自动归类/*
+!Documents/00_自动归类/.gitkeep
+Documents/示例课程/*
+!Documents/示例课程/快速入门指南.md
+
+# Large local models & inference binaries
+models/*
+!models/.gitkeep
+engine/*
+!engine/.gitkeep
+
+# Generated local configs & OS artifacts
+mcp_config.generated.json
+*.lnk
+.DS_Store
+Thumbs.db

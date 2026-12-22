@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="art" viewBox="0 0 156 133" aria-hidden="true">
+    <defs><linearGradient id="lr-surf" x2=".3" y2="1"><stop stop-color="#9ae9dc"/><stop offset="1" stop-color="#31a794"/></linearGradient><linearGradient id="lr-sheet" x2=".3" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#daf4eb"/></linearGradient></defs>
+    <path d="M14 75 35 42Q39 36 49 36H109Q117 36 122 46L144 78V107Q144 116 134 116H25Q14 116 14 105Z" fill="#168678"/>
+    <path d="M24 76 44 46H113L134 77Z" fill="#0b665e"/>
+    <g transform="rotate(-10 75 55)"><rect x="41" y="11" width="72" height="80" rx="9" fill="url(#lr-sheet)" stroke="#a9dbcf"/><rect x="52" y="23" width="26" height="19" rx="4" fill="#7bd0bd"/><path d="m54 39 9-9 6 6 5-4 3 7" fill="#2e9684"/><path d="M86 27H102M86 36H97M54 52H101M54 62H87" stroke="#a0cabf" stroke-width="4" stroke-linecap="round"/></g>
+    <path d="M14 79Q14 73 21 73H53C61 73 58 86 70 86H88C98 86 97 73 105 73H138Q144 73 144 80V106Q144 119 131 119H27Q14 119 14 106Z" fill="url(#lr-surf)"/><rect x="62" y="96" width="34" height="6" rx="3" fill="#ecfff9"/>
+    <path d="M129 6Q131 22 146 24Q131 27 129 41Q126 27 112 24Q126 22 129 6" fill="#ebb552"/>
+   </svg>

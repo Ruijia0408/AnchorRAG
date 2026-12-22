@@ -1,0 +1,56 @@
+﻿<#
+.SYNOPSIS
+    One-click setup script for LocalRAG (Windows PowerShell).
+    Creates .venv, installs core dependencies, initializes folders, generates MCP config, and runs env check.
+#>
+param(
+    [switch]$WithMedia
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $Root
+
+Write-Host '=== LocalRAG One-Click Setup ===' -ForegroundColor Cyan
+
+# 1. Locate Python
+$pyCmd = Get-Command python -ErrorAction SilentlyContinue
+if (-not $pyCmd) {
+    Write-Host '[ERROR] 未检测到 Python，请先安装 Python 3.10+ 并勾选 Add to PATH。' -ForegroundColor Red
+    exit 1
+}
+Write-Host "[1/5] Python: $($pyCmd.Source)"
+
+# 2. Create .venv
+$venvPy = Join-Path $Root '.venv\Scripts\python.exe'
+if (-not (Test-Path $venvPy)) {
+    Write-Host '[2/5] 正在创建虚拟环境 .venv ...'
+    & $pyCmd.Source -m venv (Join-Path $Root '.venv')
+} else {
+    Write-Host '[2/5] 已存在 .venv，跳过创建。'
+}
+
+# 3. Install Python dependencies
+Write-Host '[3/5] 正在安装核心 Python 依赖 (requirements.txt) ...'
+& $venvPy -m pip install --upgrade pip
+& $venvPy -m pip install -r (Join-Path $Root 'requirements.txt')
+if ($WithMedia) {
+    Write-Host '[3b/5] 正在安装可选音视频依赖 (requirements-media.txt) ...'
+    & $venvPy -m pip install -r (Join-Path $Root 'requirements-media.txt')
+}
+
+# 4. Ensure runtime directories exist
+Write-Host '[4/5] 正在初始化本地目录 ...'
+foreach ($d in @('Documents\00_自动归类', 'Archive', 'Background', 'Memory', 'Experience', 'Reports', 'models', 'engine')) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root $d) | Out-Null
+}
+
+# 5. Generate MCP config & check models/engine
+Write-Host '[5/5] 正在生成 MCP 配置并检查本地模型/引擎 ...'
+& $venvPy (Join-Path $Root 'scripts\generate_mcp_config.py')
+& $venvPy (Join-Path $Root 'scripts\check_env.py')
+
+Write-Host ''
+Write-Host '初始化完成！' -ForegroundColor Green
+Write-Host '- 启动管理中心：双击 start_console.bat'
+Write-Host '- 接入 AI 客户端：复制 mcp_config.generated.json 到 Antigravity / Claude / Cursor / Codex 的 MCP 配置'

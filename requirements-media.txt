@@ -1,0 +1,3 @@
+# Optional audio/video transcription & online lecture download
+sherpa-onnx>=1.10.0
+yt-dlp>=2024.8.0
