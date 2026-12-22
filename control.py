@@ -22,7 +22,7 @@ import webbrowser
 
 import psutil
 
-from dbcore import BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, atomic_write, open_db, read_json, table_exists
+from dbcore import APP_VERSION, BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, atomic_write, open_db, read_json, table_exists
 import catalog
 import idle_index as bg
 import localvision
@@ -37,6 +37,13 @@ AUTH = threading.Lock()
 LOCK = threading.RLock()
 IMPORT_LOCK = threading.Lock()
 DL_LOCK = threading.Lock()
+UPD_LOCK = threading.Lock()
+UPDATE_REPO = 'Ruijia0408/AnchorRAG'
+UPDATE_TTL = 6 * 3600
+_upd_state: dict = {
+    'current': APP_VERSION, 'latest': APP_VERSION, 'has_update': False,
+    'url': f'https://github.com/{UPDATE_REPO}/releases', 'notes': '', 'checked_at': 0.0, 'error': '',
+}
 
 LAST = time.monotonic()
 START = LAST
@@ -417,6 +424,46 @@ def cancel_download() -> dict:
     return dl_snapshot()
 
 
+def _parse_ver(s: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r'\d+', (s or '').lstrip('vV'))[:4]]
+    return tuple(nums) if nums else (0,)
+
+
+def update_snapshot() -> dict:
+    with UPD_LOCK:
+        return dict(_upd_state)
+
+
+def check_update(force: bool = False) -> dict:
+    now = time.time()
+    with UPD_LOCK:
+        if not force and _upd_state['checked_at'] and now - _upd_state['checked_at'] < UPDATE_TTL:
+            return dict(_upd_state)
+    url = f'https://api.github.com/repos/{UPDATE_REPO}/releases/latest'
+    req = urllib.request.Request(
+        url,
+        headers={'Accept': 'application/vnd.github+json', 'User-Agent': f'AnchorRAG/{APP_VERSION}'},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read())
+        tag = str(data.get('tag_name') or '').strip()
+        latest = tag.lstrip('vV') or APP_VERSION
+        html_url = str(data.get('html_url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
+        notes = str(data.get('body') or '').strip()[:1200]
+        has_upd = _parse_ver(latest) > _parse_ver(APP_VERSION)
+        with UPD_LOCK:
+            _upd_state.update(
+                current=APP_VERSION, latest=latest, has_update=has_upd,
+                url=html_url, notes=notes, checked_at=time.time(), error='',
+            )
+            return dict(_upd_state)
+    except Exception as exc:
+        with UPD_LOCK:
+            _upd_state.update(current=APP_VERSION, checked_at=time.time(), error=str(exc)[:180])
+            return dict(_upd_state)
+
+
 def overview() -> dict:
     with LOCK:
         sync_moved()
@@ -425,6 +472,8 @@ def overview() -> dict:
     data = listing()
     prof = localvision.hardware_profile()
     return {
+        'version': APP_VERSION,
+        'update': update_snapshot(),
         'catalog': catalog.dashboard(data),
         'model': localvision.configured_model(),
         'model_active': localvision.default_model(),
@@ -873,6 +922,14 @@ def dispatch(action: str, d: dict):
         return dict(fetch_state)
     if action == 'fetchUrl':
         return start_fetch(d)
+    if action == 'checkUpdate':
+        return check_update(bool(d.get('force')))
+    if action == 'openRelease':
+        url = str(d.get('url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
+        if not url.startswith(f'https://github.com/{UPDATE_REPO}'):
+            raise ValueError('无效的更新链接')
+        webbrowser.open(url)
+        return {'ok': True}
     raise ValueError('操作不存在')
 
 

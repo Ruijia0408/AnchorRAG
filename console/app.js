@@ -725,7 +725,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}</div><p class="sub gap">已登记音视频 ${C().media.length} 份 · 本地转写与关键帧分析</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.1.0')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -1015,6 +1015,24 @@ async function act(el) {
       return say(total ? `已清理：文档残留 ${r.doc_rows} 条 · 音视频残留 ${r.media_rows} 条 · 缓存文件 ${r.disk_files} 个（释放 ${bytes(r.freed_bytes)}）` : '当前没有已移除文件的残留缓存');
     }
     case 'modelWizard': return openModelWizard(false);
+    case 'updateInfo': {
+      const u = D.update || {};
+      return modal(
+        `发现新版本 v${u.latest || ''}`,
+        `<div class="hwBanner"><div class="between"><b>AnchorRAG v${esc(u.latest || '')} 已发布</b><span class="tag">当前 v${esc(u.current || D.version || '')}</span></div><small class="sub">前往 GitHub Releases 查看更新包或拉取最新代码。</small></div>${u.notes ? `<pre class="promptPreview gap">${esc(u.notes)}</pre>` : ''}`,
+        btn('close', '稍后再说') + btn('openRelease', '前往下载', 'download', 'green')
+      );
+    }
+    case 'checkUpdate': {
+      say('正在检查更新…');
+      const u = await api('checkUpdate', { force: true });
+      D.update = u;
+      window.syncUpdateBar?.();
+      if (u.error) return say('检查更新失败（请检查网络）：' + u.error);
+      if (u.has_update) return act({ dataset: { do: 'updateInfo' } });
+      return say(`当前已是最新版本 (v${u.current})`);
+    }
+    case 'openRelease': return api('openRelease', { url: D.update?.url || '' });
     case 'model': {
       const res = await api('model', { model: $('#model').value });
       D.model = res.model;
@@ -1186,6 +1204,7 @@ async function connect() {
   api('theme', { dark: document.documentElement.dataset.theme === 'dark' }).catch(() => {});
   await refresh(true);
   await poll();
+  api('checkUpdate', { force: false }).then(u => { if (D && u) { D.update = u; window.syncUpdateBar?.(); } }).catch(() => {});
   if (D.need_setup && !dlg.open) openModelWizard(true).catch(() => {});
 }
 

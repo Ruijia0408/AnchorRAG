@@ -89,6 +89,18 @@ class TestPureLogic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 media_fetch.check_url(bad)
 
+    def test_update_version_comparison_and_url_guard(self):
+        try:
+            import control
+        except ImportError:
+            self.skipTest('optional runtime deps not installed')
+
+        self.assertGreater(control._parse_ver('v1.2.0'), control._parse_ver('1.1.0'))
+        self.assertGreater(control._parse_ver('1.1.1'), control._parse_ver('1.1.0'))
+        self.assertEqual(control._parse_ver('v1.1.0'), control._parse_ver('1.1.0'))
+        with self.assertRaises(ValueError):
+            control.dispatch('openRelease', {'url': 'https://evil.example.com/phish'})
+
 
 class TestMcpContract(unittest.TestCase):
     def test_mcp_tool_names(self):

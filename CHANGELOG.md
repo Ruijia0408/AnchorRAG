@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+### Added
+- **Automatic Update Checker (`control.py` + `console/`)**:
+  - Background non-blocking check against GitHub Releases (`Ruijia0408/AnchorRAG`) with 6-hour in-memory TTL cache and silent network failure handling.
+  - Sidebar update badge (`#wbUpdateSlot`) when a newer version is available, plus manual "检查更新" button and version indicator in System Settings.
+  - Release notes preview modal with allowlisted `openRelease` redirect to GitHub Releases.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added

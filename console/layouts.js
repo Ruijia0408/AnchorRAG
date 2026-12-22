@@ -162,6 +162,7 @@
         <div class="between wbSec"><span>课程知识库</span><button type="button" class="link" style="padding:2px 6px;font-size:11.5px" data-do="new">+ 新建</button></div>
         <div class="wbNav">${sideCourses || '<small style="padding:6px 10px">暂无知识库</small>'}</div>
         <div class="wbFoot">
+          <div id="wbUpdateSlot"></div>
           <div id="wbDlSlot"></div>
           <button type="button" class="wbMiniProg" data-do="progress">
             <div class="between"><span>${esc(badge)}</span><b>${pct}%</b></div>
@@ -204,6 +205,7 @@
     const host = $('#wbMain');
     renderInto(host, k);
     window.syncDlBar();
+    window.syncUpdateBar();
     if (k === 'docs' && dirPath) {
       const topBtn = host.querySelector('[data-do="styleFor"]');
       if (topBtn) {
@@ -237,6 +239,17 @@
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && drawerEl?.classList.contains('open')) closeDrawer();
   });
+
+  window.syncUpdateBar = function () {
+    const slot = $('#wbUpdateSlot');
+    if (!slot) return;
+    const u = window.D?.update;
+    if (u && u.has_update) {
+      slot.innerHTML = `<button type="button" class="wbMiniProg wbDlBar" data-do="updateInfo" title="点击查看新版本更新详情"><div class="between"><span>发现新版本</span><b>v${esc(u.latest)}</b></div><small class="sub">当前 v${esc(u.current)} · 点击查看</small></button>`;
+    } else {
+      slot.innerHTML = '';
+    }
+  };
 
   window.syncDlBar = function () {
     const slot = $('#wbDlSlot');
