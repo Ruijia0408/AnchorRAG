@@ -12,6 +12,7 @@ import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+APP_VERSION = (ROOT / 'VERSION').read_text('utf-8').strip() if (ROOT / 'VERSION').is_file() else '1.0.0'
 DOCS = ROOT / 'Documents'
 CACHE = ROOT / 'Archive'
 REPORTS = ROOT / 'Reports'

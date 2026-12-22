@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to **AnchorRAG** will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-22
+
+### Added
+- **Unified Core Infrastructure (`dbcore.py`)**: Centralized path constants, WAL-tuned SQLite connection factory, atomic file writes with Windows lock retry, and shared JSON/hash helpers.
+- **Three-Tier Retrieval & Synthesis Pipeline**:
+  - `search`: Hybrid BGE-M3 dense + BM25Plus lexical retrieval with BGE-reranker-v2-m3 reranking and in-memory corpus caching (`PRAGMA data_version` invalidation).
+  - `read_pages`: Zero-GPU visual cue pre-scanning (`badges`, `pure_image`, `figure_heavy`, `vector_heavy`, `pua_garble`) + tiered risk grading (`R0`–`R3`) + reusable `save_visual_check`.
+  - `full_start` / `full_prepare` / `full_read` / `save_batch` / `full_report` / `guide_save`: Resumable whole-course card building with `balanced` and `strict` modes and coverage audit.
+- **Hardware-Adaptive Model Selection & Setup Wizard**: Automatic GPU VRAM / RAM profiling (`L0`/`L1`/`L2`), manual override (`auto`/`9B`/`4B`/`off`), and first-run resumable background model downloader with mirror acceleration.
+- **Desktop Workbench Console (`console/`)**: Layout A three-pane workbench, native light/dark mode with Windows 11 DWM titlebar tinting, non-blocking slide-over document preview drawer, hierarchical folder browser, and interactive Output Style Studio.
+- **Local Encrypted Memory & Experience**: Windows DPAPI-encrypted `personal.py` store + standalone `record_viewer.py` GUI.
+- **Optional Audio/Video Pipeline**: Local subtitle extraction, Silero VAD, Qwen3-ASR transcription, Qwen3 ForcedAligner word timestamps, video keyframe extraction, and online URL ingestion via `yt-dlp`.
+- **Engineering Readiness**: Unit/smoke test suite (`tests/test_smoke.py`), GitHub Actions CI workflow, `.gitattributes` line-ending normalization, and issue templates.

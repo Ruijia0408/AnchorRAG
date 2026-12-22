@@ -1,5 +1,8 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
+[![Version](https://img.shields.io/badge/version-v1.0.0-1E62B0)](CHANGELOG.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 **AnchorRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  
 它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（Antigravity / Claude / Cursor / Codex）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
 

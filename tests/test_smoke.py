@@ -1,0 +1,123 @@
+"""Lightweight regression & contract tests for AnchorRAG (stdlib unittest only)."""
+from __future__ import annotations
+
+import pathlib
+import py_compile
+import sys
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+
+class TestRepositoryIntegrity(unittest.TestCase):
+    def test_all_python_files_compile(self):
+        py_files = sorted(ROOT.glob('*.py')) + sorted((ROOT / 'scripts').glob('*.py'))
+        self.assertGreaterEqual(len(py_files), 25)
+        for path in py_files:
+            py_compile.compile(str(path), doraise=True)
+
+    def test_no_hardcoded_private_paths(self):
+        forbidden = (r'D:\coding\SRTP', r'C:\Users\Ruijia', 'sk-')
+        for path in ROOT.rglob('*'):
+            if not path.is_file() or path.suffix not in ('.py', '.js', '.css', '.html', '.md', '.bat', '.ps1', '.json'):
+                continue
+            if any(part in ('.git', '__pycache__', 'tests') for part in path.parts):
+                continue
+            text = path.read_text(encoding='utf-8', errors='ignore')
+            for needle in forbidden:
+                self.assertNotIn(needle, text, f'Found forbidden string {needle!r} in {path}')
+
+    def test_version_file_matches_dbcore(self):
+        import dbcore
+
+        ver_text = (ROOT / 'VERSION').read_text('utf-8').strip()
+        self.assertRegex(ver_text, r'^\d+\.\d+\.\d+$')
+        self.assertEqual(dbcore.APP_VERSION, ver_text)
+
+
+class TestPureLogic(unittest.TestCase):
+    def test_dbcore_atomic_and_json(self):
+        import dbcore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sample.json'
+            dbcore.write_json(p, {'ok': True, 'v': dbcore.APP_VERSION})
+            loaded = dbcore.read_json(p)
+            self.assertEqual(loaded, {'ok': True, 'v': dbcore.APP_VERSION})
+
+    def test_structure_parse_and_render_roundtrip(self):
+        try:
+            import structure
+        except ImportError:
+            self.skipTest('optional runtime deps not installed')
+
+        sample = '- 第一章 概述\n  - 核心概念\n  - 适用条件\n- 第二章 推导'
+        nodes, issues = structure.parse(sample)
+        self.assertEqual(issues, [])
+        self.assertEqual(len(nodes), 4)
+        self.assertEqual(structure.render(nodes), sample)
+
+    def test_lite_risk_power_and_conflict(self):
+        import lite_risk
+
+        self.assertTrue(lite_risk.same('10⁻⁵', '10^{-5}'))
+        self.assertEqual(lite_risk.conflict('1.0×10^{-5}', '1.0×10^{-4}'), '数量级')
+        self.assertEqual(lite_risk.conflict('5mol/L', '5g/L'), '')
+        self.assertEqual(lite_risk.conflict('5m', '5cm'), '单位')
+
+    def test_rounds_static_anomalies(self):
+        try:
+            import rounds
+        except ImportError:
+            self.skipTest('optional runtime deps not installed')
+
+        self.assertTrue(rounds.static_anomalies(''))
+        self.assertIn('存在未读区域', rounds.static_anomalies('这是一段正常的教学正文，但是此处[不清]需要核对。'))
+        self.assertEqual(rounds.static_anomalies('- 能量守恒定律\n  - 在孤立系统中总能量保持不变。'), [])
+
+    def test_media_fetch_url_ssrf_guard(self):
+        try:
+            import media_fetch
+        except ImportError:
+            self.skipTest('optional runtime deps not installed')
+
+        self.assertEqual(media_fetch.check_url('https://example.com/video'), 'https://example.com/video')
+        for bad in ('ftp://example.com/a', 'http://127.0.0.1:8080/x', 'http://localhost/test', 'http://192.168.1.1/a'):
+            with self.assertRaises(ValueError):
+                media_fetch.check_url(bad)
+
+
+class TestMcpContract(unittest.TestCase):
+    def test_mcp_tool_names(self):
+        try:
+            from mcp.server.mcpserver import MCPServer
+        except ImportError:
+            self.skipTest('mcp package not installed in this environment')
+        import library3
+        import personal
+        import rag
+        import speech
+
+        app = MCPServer('local_rag')
+        app.tool()(speech.read_media)
+        app.tool()(rag.search)
+        app.tool()(library3.exposed(rag.original_image))
+        app.tool()(library3.exposed(rag.video_frame))
+        library3.register(app)
+        personal.register(app)
+        tools = sorted(app._tool_manager._tools.keys())
+        expected = [
+            'chapter_save', 'full_prepare', 'full_read', 'full_report', 'full_save',
+            'full_start', 'full_status', 'get_style', 'guide_save', 'library',
+            'local_check', 'memory_delete', 'memory_get', 'memory_list', 'memory_save',
+            'memory_update', 'original_image', 'page_image', 'read_media', 'read_pages',
+            'recall', 'revisit', 'save_batch', 'save_visual_check', 'search', 'video_frame',
+        ]
+        self.assertEqual(tools, expected)
+
+
+if __name__ == '__main__':
+    unittest.main()
