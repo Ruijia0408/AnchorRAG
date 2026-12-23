@@ -7,14 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.2.0] - 2026-12-22
+## [1.0.3] - 2026-12-23
+
+### Added
+- **File Management in Documents Browser (`control.py`, `console/app.js`, `console/v6.css`)**:
+  - `POST /moveFile`: Move or rename documents and media files (with sidecar subtitles) across shelves and nested subdirectories, automatically reconciling SQLite index records.
+  - `POST /deleteFile`: Safe deletion to Windows Recycle Bin via Shell32 `SHFileOperationW` with automatic index cleanup.
+  - `POST /mkdir` + `overview().dirs`: Create and browse empty subdirectories directly inside shelves.
+
+### Fixed
+- **Fixed Left Workbench Sidebar (`console/v6.css`)**: Changed `html, body` from `overflow-x: hidden` to `overflow-x: clip` and pinned `.wbSide` to `position: fixed` on desktop so the sidebar stays intact when scrolling down.
+
+## [1.0.2] - 2026-12-22
 
 ### Added
 - **First-Time Onboarding Guide (`console/app.js`, `console/v6.css`)**:
   - Added an interactive 4-step quick-start guide card on the Overview page (prepare models → import materials → build local index → connect AI client & copy output style prompt), with one-click shortcuts to each step and a persistent "我知道了，不再显示" dismiss option.
   - Added a persistent "使用指引" button in the Overview header and System Settings to reopen the full workflow guide modal at any time.
 
-## [1.1.0] - 2026-12-22
+## [1.0.1] - 2026-12-22
 
 ### Added
 - **Automatic Update Checker (`control.py` + `console/`)**:

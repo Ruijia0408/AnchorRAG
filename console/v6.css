@@ -31,7 +31,7 @@
 }
 
 html{
-  overflow-x:hidden;
+  overflow-x:clip;
   scrollbar-gutter:stable;
   color-scheme:light;
 }
@@ -551,14 +551,15 @@ body.drawer-open .wbMain{padding-right:min(468px,46vw)}
 body.layout-a .top{display:none}
 body.layout-a article{max-width:none;padding:0;margin:0}
 .wbShell{
-  display:grid;grid-template-columns:244px minmax(0,1fr);
+  display:block;
+  padding-left:244px;
   min-height:100vh;background:var(--canvas);
 }
 .wbSide{
-  position:sticky;top:0;height:100vh;
+  position:fixed;top:0;left:0;bottom:0;width:244px;z-index:12;
   background:rgba(255,255,255,.88);backdrop-filter:blur(16px);
   border-right:1px solid var(--edge);
-  display:flex;flex-direction:column;padding:16px 12px;gap:12px;overflow:auto;
+  display:flex;flex-direction:column;padding:16px 12px;gap:12px;overflow-y:auto;overflow-x:hidden;
 }
 .wbBrand{
   display:flex;align-items:center;justify-content:space-between;
@@ -597,8 +598,8 @@ body.layout-a article{max-width:none;padding:0;margin:0}
 .wbMain{padding:24px 28px 64px;min-width:0;max-width:1140px}
 
 @media(max-width:900px){
-  .wbShell{grid-template-columns:1fr}
-  .wbSide{position:static;height:auto}
+  .wbShell{padding-left:0}
+  .wbSide{position:static;width:auto;height:auto}
   body.drawer-open .wbMain{padding-right:24px}
 }
 
@@ -723,7 +724,8 @@ body,.panel,.wbSide,.shelf,.drawer,.choice,.pill,.wbItem,.docrow,.dircard,.heroB
 
 
 /* Hide browser scrollbar track completely while preserving smooth wheel/trackpad scrolling */
-html,body,.wbSide{overflow-x:hidden;scrollbar-width:none;-ms-overflow-style:none}
+html,body{overflow-x:clip;scrollbar-width:none;-ms-overflow-style:none}
+.wbSide{overflow-x:hidden;scrollbar-width:none;-ms-overflow-style:none}
 html::-webkit-scrollbar,body::-webkit-scrollbar,.wbSide::-webkit-scrollbar{display:none;width:0;height:0}
 .drawerBody::-webkit-scrollbar,.promptPreview::-webkit-scrollbar,.tree::-webkit-scrollbar{width:5px;height:5px}
 .drawerBody::-webkit-scrollbar-track,.promptPreview::-webkit-scrollbar-track,.tree::-webkit-scrollbar-track{background:transparent}
@@ -746,4 +748,20 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,.wbSide::-webkit-scrollbar{displ
 [data-theme="dark"] .guideStep{background:#1B222C;border-color:var(--edge)}
 [data-theme="dark"] .guideStep:hover{background:#232C3A;border-color:rgba(88,166,255,.36)}
 @media(max-width:960px){.guideSteps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.docrowWrap{display:flex;align-items:center;gap:4px;border-top:1px solid var(--edge)}
+.docrowWrap:first-child{border-top:0}
+.docrowWrap .docrow{flex:1;min-width:0;border-top:0}
+.docOps{display:flex;align-items:center;gap:4px;flex-shrink:0;opacity:.35;transition:opacity .15s ease}
+.docrowWrap:hover .docOps,.docrowWrap:focus-within .docOps{opacity:1}
+.docOps .icon,.tileOps .icon{padding:6px;border-radius:9px;box-shadow:none;background:transparent}
+.docOps .icon:hover,.tileOps .icon:hover{background:var(--elevated);color:var(--green)}
+.docOps .dangerIcon:hover,.tileOps .dangerIcon:hover{background:var(--danger-soft);color:var(--danger)}
+.tileWrap{position:relative}
+.tileWrap .tile{width:100%}
+.tileOps{position:absolute;top:8px;right:8px;display:flex;gap:4px;padding:3px;border-radius:10px;background:rgba(255,255,255,.92);box-shadow:var(--shadow-ctrl);opacity:0;transition:opacity .15s ease}
+.tileWrap:hover .tileOps,.tileWrap:focus-within .tileOps{opacity:1}
+[data-theme="dark"] .tileOps{background:rgba(22,27,34,.92)}
+.danger{background:var(--danger);color:#fff;font-weight:600}
+.danger:hover{background:#A82438;color:#fff}
+
 @media(max-width:560px){.guideSteps{grid-template-columns:1fr}}

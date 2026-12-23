@@ -221,7 +221,7 @@ async function openDoc(id, page = 1, extract = false) {
     `<small class="clip" title="${esc(f.path)}">${esc(f.path)}</small>${x.visual ? '<div class="gap"><img id="preview" class="preview" alt="正在加载原图"></div>' : ''}
     ${structureView(x)}<div class="gap between"><h3>${x.preview ? '千问整页预览 · 待核对' : x.visual ? '文件自带文字与备注' : '原文'}</h3>${label(f)}</div>
     ${x.processed ? `<div class="doc">${esc(x.text || '此页没有额外的文本层，可对照整页原图和上方结构。')}</div>` : '<p class="sub">暂无文字缓存，可按需提取当前页。</p>'}`,
-    more + '<div class="grow"></div>' + (x.visual && !x.processed ? btn('extract', '千问读取整页', 'scan-text', 'light', `data-id="${id}" data-n="${page}"`) : '') + btn('editFile', '调整归类', 'folder-input', 'green', `data-id="${id}" data-h="${x.h}"`),
+    more + '<div class="grow"></div>' + (x.visual && !x.processed ? btn('extract', '千问读取整页', 'scan-text', 'light', `data-id="${id}" data-n="${page}"`) : '') + btn('moveFileModal', '移动 / 重命名', 'folder-input', 'white', `data-k="${esc(f.path)}"`) + btn('deleteFileModal', '删除', 'trash', 'white', `data-k="${esc(f.path)}"`) + btn('editFile', '调整归类', 'pencil', 'green', `data-id="${id}" data-h="${x.h}"`),
     true
   );
   if ($('#beginEdit')) {
@@ -517,7 +517,7 @@ function docs() {
   mainTarget().innerHTML =
     pagehead('资料管理', '按目录浏览文件，按 / 快速搜索，按 Esc 清空筛选。', btn('new', '新建知识库', 'plus', 'white') + btn('inbox', '投递箱 · ' + C().inbox.length, 'inbox', 'light'))
     + `<div class="filter">${field('docQ', '搜索文件名或路径（Esc 清空）', docSearch)}<select id="docState" aria-label="状态">${opts([['', '全部状态'], ['risk', '需回查原图'], ['ready', '已就绪'], ['pending', '待处理']], docStatus)}</select><select id="docSort" aria-label="排序">${opts([['name', '按名称'], ['mtime', '按修改时间'], ['size', '按文件大小']], docSort)}</select><div class="toggle">${btn('docView', '', 'list', docView === 'list' ? 'sel' : '', 'data-k="list" title="列表视图"')}${btn('docView', '', 'grid-2x2', docView === 'grid' ? 'sel' : '', 'data-k="grid" title="网格视图"')}</div></div>`
-    + `<div class="between gap"><div class="crumbs">${dirPath ? btn('cd', '', 'chevron-left', 'white', keyAttr(upPath) + ' title="返回上一级"') : ''}${crumbs}</div><div class="line">${topShelf ? btn('styleFor', '生成整理指令', 'notebook-pen', 'light', keyAttr(topShelf)) + btn('import', '导入', 'plus', 'green', keyAttr(topShelf)) + btn('shelfFolder', '打开目录', 'folder-open', 'white', keyAttr(topShelf)) + btn('sections', '章节目录', 'list-tree', 'white') : ''}</div></div><div id="filelist" class="gap"></div>`;
+    + `<div class="between gap"><div class="crumbs">${dirPath ? btn('cd', '', 'chevron-left', 'white', keyAttr(upPath) + ' title="返回上一级"') : ''}${crumbs}</div><div class="line">${topShelf ? btn('styleFor', '生成整理指令', 'notebook-pen', 'light', keyAttr(topShelf)) + btn('newSubdir', '新建子目录', 'folder-plus', 'white') + btn('import', '导入', 'plus', 'green', keyAttr(topShelf)) + btn('shelfFolder', '打开目录', 'folder-open', 'white', keyAttr(topShelf)) + btn('sections', '章节目录', 'list-tree', 'white') : ''}</div></div><div id="filelist" class="gap"></div>`;
 
   const matchStatus = f => {
     if (!docStatus) return true;
@@ -546,6 +546,12 @@ function docs() {
       const dirs = new Map();
       if (!dirPath) {
         for (const [k] of shelves()) dirs.set(k, { path: k, name: display(k), count: 0, risks: 0, pending: 0, size: 0, mtime: 0 });
+      }
+      for (const fullDir of (D.dirs || [])) {
+        if (dirPath && !fullDir.startsWith(prefix)) continue;
+        const rel = dirPath ? fullDir.slice(prefix.length) : fullDir;
+        if (!rel || rel.includes('/')) continue;
+        if (!dirs.has(rel)) dirs.set(rel, { path: fullDir, name: dirPath ? rel : display(rel), count: 0, risks: 0, pending: 0, size: 0, mtime: 0 });
       }
       for (const f of inScope) {
         const rel = dirPath ? f.path.slice(prefix.length) : f.path;
@@ -588,8 +594,8 @@ function docs() {
         ? chip(`${f.kind} · ${f.visual ? '画面' + frameState(f) : speechState(f)}`, f.error ? 'amber' : 'neutral')
         : f.risks ? chip('需回查', 'amber') : f.done ? chip('已结构化') : label(f);
       html += docView === 'grid'
-        ? `<div class="filegrid gap">${slice.map(f => `<button class="tile panel" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}">${thumb(f)}<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b><small class="clip">${filtering ? esc(f.folder) : bytes(f.size)}</small>${statusChip(f)}</button>`).join('')}</div>`
-        : `<div class="panel doclist gap">${slice.map(f => `<button type="button" class="docrow" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}"><span class="docic">${I(isImg(f) ? 'image' : 'file-text', 'sm')}</span><span class="grow"><b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>${filtering ? `<small class="clip">${esc(f.folder)}</small>` : ''}</span><small class="docmeta">${bytes(f.size)}</small>${statusChip(f)}</button>`).join('')}</div>`;
+        ? `<div class="filegrid gap">${slice.map(f => `<div class="tileWrap"><button class="tile panel" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}">${thumb(f)}<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b><small class="clip">${filtering ? esc(f.folder) : bytes(f.size)}</small>${statusChip(f)}</button><div class="tileOps">${btn('moveFileModal', '', 'folder-input', 'icon', `data-k="${esc(f.path)}" title="移动 / 重命名" aria-label="移动或重命名"`)}${btn('deleteFileModal', '', 'trash', 'icon dangerIcon', `data-k="${esc(f.path)}" title="移入回收站" aria-label="删除文件"`)}</div></div>`).join('')}</div>`
+        : `<div class="panel doclist gap">${slice.map(f => `<div class="docrowWrap"><button type="button" class="docrow" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}"><span class="docic">${I(isImg(f) ? 'image' : 'file-text', 'sm')}</span><span class="grow"><b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>${filtering ? `<small class="clip">${esc(f.folder)}</small>` : ''}</span><small class="docmeta">${bytes(f.size)}</small>${statusChip(f)}</button><div class="docOps">${btn('moveFileModal', '', 'folder-input', 'icon', `data-k="${esc(f.path)}" title="移动 / 重命名" aria-label="移动或重命名"`)}${btn('deleteFileModal', '', 'trash', 'icon dangerIcon', `data-k="${esc(f.path)}" title="移入回收站" aria-label="删除文件"`)}</div></div>`).join('')}</div>`;
       if (max > 1 || filtering) {
         html += `<div class="pager"><small>共 ${xs.length} 份${filtering ? '（递归筛选）' : ''}</small>${max > 1 ? btn('prev', '', 'chevron-left', 'white', num === 1 ? 'disabled' : '') + `${num} / ${max}` + btn('next', '', 'chevron-right', 'white', num === max ? 'disabled' : '') : ''}</div>`;
       }
@@ -765,7 +771,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.2.0')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.0.3')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -860,6 +866,93 @@ function fileEditor(f, h) {
   <label for="category">虚拟分类</label><select id="category">${opts(C().types.map(t => [t, t]), f.kind)}</select><label for="ch">章节</label><input id="ch" value="${esc(f.chapter)}"><label for="tags">标签 · 用逗号分隔</label><input id="tags" value="${esc(f.tags.join('，'))}">`, btn('close', '取消') + btn('moveFile', '保存调整', 'save', 'green'));
   dlg.task = {
     moveFile: () => mutation('correct', { src: f.path, h, shelf: $('#move').value, kind: $('#category').value, chapter: $('#ch').value, tags: $('#tags').value }),
+  };
+}
+
+function collectSubdirs(shelfKey) {
+  const set = new Set();
+  const prefix = shelfKey + '/';
+  for (const d of (D.dirs || [])) {
+    if (d.startsWith(prefix)) set.add(d.slice(prefix.length));
+  }
+  for (const f of [...D.files, ...C().media]) {
+    if (!f.path.startsWith(prefix)) continue;
+    const rel = f.path.slice(prefix.length);
+    const idx = rel.lastIndexOf('/');
+    if (idx > 0) set.add(rel.slice(0, idx));
+  }
+  return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
+}
+
+function openMoveFileModal(relPath) {
+  const ls = shelves();
+  if (!ls.length) return say('请先创建知识库');
+  const parts = relPath.split('/');
+  const curShelf = ls.some(([k]) => k === parts[0]) ? parts[0] : ls[0][0];
+  const curSub = parts.length > 2 ? parts.slice(1, -1).join('/') : '';
+  const curName = parts.at(-1) || '';
+  const renderDatalist = sk => collectSubdirs(sk).map(s => `<option value="${esc(s)}">`).join('');
+  modal(
+    '移动 / 重命名文件',
+    `<div class="sub path">原位置：${esc(relPath)}</div>
+     <label for="mvShelf">目标知识库</label>
+     <select id="mvShelf">${opts(ls, curShelf)}</select>
+     <label for="mvSub">目标子目录（可选，留空放知识库根目录；输入新名称会自动创建）</label>
+     <input id="mvSub" list="mvSubList" value="${esc(curSub)}" placeholder="例如：第一章 或 课件/第二周">
+     <datalist id="mvSubList">${renderDatalist(curShelf)}</datalist>
+     <label for="mvName">文件名</label>
+     <input id="mvName" value="${esc(curName)}" maxlength="180">
+     <p class="sub gap">移动后会自动同步数据库索引，保留已完成的文字与视觉核验结果，无需重新处理。</p>`,
+    btn('close', '取消') + btn('doMoveFile', '确认移动', 'folder-input', 'green')
+  );
+  $('#mvShelf').onchange = e => { $('#mvSubList').innerHTML = renderDatalist(e.target.value); };
+  dlg.task = {
+    doMoveFile: async () => {
+      const r = await api('moveFile', { path: relPath, shelf: $('#mvShelf').value, subfolder: $('#mvSub').value.trim(), new_name: $('#mvName').value.trim() });
+      dlg.close();
+      await refresh(true);
+      say('已移动到 ' + r.path);
+    },
+  };
+}
+
+function openDeleteFileModal(relPath) {
+  const name = relPath.split('/').at(-1) || relPath;
+  modal(
+    '删除文件',
+    `<p>确定要删除 <b>${esc(name)}</b> 吗？</p>
+     <p class="sub path gap">${esc(relPath)}</p>
+     <div class="notice warn gap">文件将移入 <b>Windows 回收站</b>（误删可随时还原），同时自动清理该文件在知识库中的索引记录。若为音视频，同名外挂字幕也会一并移入回收站。</div>`,
+    btn('close', '取消') + btn('doDeleteFile', '移入回收站', 'trash', 'danger')
+  );
+  dlg.task = {
+    doDeleteFile: async () => {
+      await api('deleteFile', { path: relPath });
+      dlg.close();
+      await refresh(true);
+      say('已移入回收站：' + name);
+    },
+  };
+}
+
+function openNewSubdirModal() {
+  if (!dirPath) return say('请先进入某个知识库');
+  modal(
+    '新建子目录',
+    `<p class="sub">当前位置：${esc(dirPath)}</p>
+     <label for="subDirName">文件夹名称</label>
+     <input id="subDirName" maxlength="90" placeholder="例如：第一章 或 复习资料">`,
+    btn('close', '取消') + btn('doMkdir', '创建', 'folder-plus', 'green')
+  );
+  $('#subDirName').focus();
+  dlg.task = {
+    doMkdir: async () => {
+      const r = await api('mkdir', { parent: dirPath, name: $('#subDirName').value.trim() });
+      dlg.close();
+      dirPath = r.path;
+      await refresh(true);
+      say('已创建子目录：' + r.path);
+    },
   };
 }
 
@@ -1106,7 +1199,7 @@ async function act(el) {
       const vTrack = m.video?.[0];
       const aTrack = m.audio?.[0];
       const fields = [m.kind, fmtDur(Math.round(m.seconds || 0)), bytes(m.size), vTrack && `${vTrack.width} × ${vTrack.height}`, aTrack ? `${aTrack.codec_name} · ${aTrack.sample_rate} Hz` : '无音轨', m.subtitles?.length ? `内嵌字幕 ${m.subtitles.length} 轨` : '未检测到内嵌字幕', m.copies > 1 ? `相同内容 ${m.copies} 份` : ''];
-      return `<section class="panel gap"><b style="overflow-wrap:anywhere">${esc(m.path)}</b><p class="sub">${esc(m.error || fields.filter(Boolean).join(' · '))}</p><p>${esc(speechState(m))} · ${esc(m.speech?.origin || '')} ${esc(m.speech?.detail || '')}</p>${m.visual ? `<p class="sub">画面${esc(frameState(m))} · ${m.visual.read} / ${m.visual.frames} 帧　${esc(m.visual.issue || '')}</p>` : ''}${(m.visual?.frames || (m.speech?.parts && !['failed', 'error', 'pending'].includes(m.state))) ? btn('transcript', m.visual ? '音画时间轴' : '查看转录', 'file-text', 'white', `data-id="${C().media.indexOf(m)}" data-n="0"`) : ''}</section>`;
+      return `<section class="panel gap"><b style="overflow-wrap:anywhere">${esc(m.path)}</b><p class="sub">${esc(m.error || fields.filter(Boolean).join(' · '))}</p><p>${esc(speechState(m))} · ${esc(m.speech?.origin || '')} ${esc(m.speech?.detail || '')}</p>${m.visual ? `<p class="sub">画面${esc(frameState(m))} · ${m.visual.read} / ${m.visual.frames} 帧　${esc(m.visual.issue || '')}</p>` : ''}<div class="line gap">${(m.visual?.frames || (m.speech?.parts && !['failed', 'error', 'pending'].includes(m.state))) ? btn('transcript', m.visual ? '音画时间轴' : '查看转录', 'file-text', 'white', `data-id="${C().media.indexOf(m)}" data-n="0"`) : ''}${btn('moveFileModal', '移动 / 重命名', 'folder-input', 'white', `data-k="${esc(m.path)}"`)}${btn('deleteFileModal', '删除', 'trash', 'white', `data-k="${esc(m.path)}"`)}</div></section>`;
     }).join('') || '<p>从投递箱或指定课程导入音视频后，在这里查看。</p>'), '', true);
     case 'history': return modal('最近归档', C().log.map(logRow).join('') || '暂无记录', '', true);
     case 'undo': {
@@ -1178,6 +1271,9 @@ async function act(el) {
     }
     case 'prev': case 'next': num += a === 'prev' ? -1 : 1; docs(); window.scrollTo(0, 0); return;
     case 'editFile': return fileEditor(files.get(id), h);
+    case 'moveFileModal': return openMoveFileModal(k);
+    case 'deleteFileModal': return openDeleteFileModal(k);
+    case 'newSubdir': return openNewSubdirModal();
     case 'open': case 'pageBack': case 'pageNext': case 'extract': return openDoc(id, Number(n) || 1, a === 'extract');
     case 'pause': case 'resume': await api('monitor', { pause: a === 'pause' }); await refresh(true); return say(a === 'pause' ? '已请求暂停' : '已恢复自动模式');
     case 'saveConfig': {

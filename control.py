@@ -464,6 +464,22 @@ def check_update(force: bool = False) -> dict:
             return dict(_upd_state)
 
 
+def _list_subdirs() -> list[str]:
+    if not DOC.is_dir():
+        return []
+    out = []
+    for d in DOC.rglob('*'):
+        if not d.is_dir() or d.name.startswith('.'):
+            continue
+        rel = d.relative_to(DOC).as_posix()
+        top = rel.split('/', 1)[0]
+        if top.casefold() == catalog.INBOX.casefold():
+            continue
+        out.append(rel)
+    out.sort()
+    return out
+
+
 def overview() -> dict:
     with LOCK:
         sync_moved()
@@ -474,6 +490,7 @@ def overview() -> dict:
     return {
         'version': APP_VERSION,
         'update': update_snapshot(),
+        'dirs': _list_subdirs(),
         'catalog': catalog.dashboard(data),
         'model': localvision.configured_model(),
         'model_active': localvision.default_model(),
@@ -835,6 +852,115 @@ def _handle_index(_d: dict) -> dict:
     return manual
 
 
+def _send_to_recycle_bin(path: Path) -> None:
+    """Move a file to the Windows Recycle Bin using Shell32 SHFileOperationW (stdlib ctypes)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [
+            ('hwnd', wintypes.HWND),
+            ('wFunc', wintypes.UINT),
+            ('pFrom', wintypes.LPCWSTR),
+            ('pTo', wintypes.LPCWSTR),
+            ('fFlags', ctypes.c_uint16),
+            ('fAnyOperationsAborted', wintypes.BOOL),
+            ('hNameMappings', ctypes.c_void_p),
+            ('lpszProgressTitle', wintypes.LPCWSTR),
+        ]
+
+    op = SHFILEOPSTRUCTW()
+    op.wFunc = 3  # FO_DELETE
+    op.pFrom = str(path.resolve()) + '\0\0'
+    op.fFlags = 0x0040 | 0x0010 | 0x0004 | 0x0400  # FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc != 0 or op.fAnyOperationsAborted:
+        raise OSError(f'移入回收站失败（错误码 {rc}）')
+
+
+def _clean_rel_parts(raw: str) -> list[str]:
+    parts = [x.strip() for x in (raw or '').replace('\\', '/').split('/') if x.strip()]
+    if len(parts) > 12:
+        raise ValueError('目录层级过深')
+    for part in parts:
+        if part in ('.', '..') or part.endswith('.') or _RE_BAD_SEG.search(part) or os.path.isreserved(part):
+            raise ValueError(f'目录或文件名无效：{part}')
+    return parts
+
+
+def _handle_mkdir(d: dict) -> dict:
+    parent_parts = _clean_rel_parts(str(d.get('parent') or ''))
+    name_parts = _clean_rel_parts(str(d.get('name') or ''))
+    if not parent_parts or parent_parts[0] not in catalog.shelves():
+        raise ValueError('请先进入某个知识库后再新建子目录')
+    if len(name_parts) != 1:
+        raise ValueError('请输入单个有效的文件夹名称')
+    target = catalog.safe(DOC.joinpath(*parent_parts, name_parts[0]))
+    if target.exists():
+        raise ValueError('同名文件夹或文件已存在')
+    target.mkdir(parents=True, exist_ok=False)
+    snapshots.clear()
+    return {'ok': True, 'path': catalog.rel(target)}
+
+
+def _handle_move_file(d: dict) -> dict:
+    import source
+
+    src_rel = str(d.get('path') or '').strip()
+    if not src_rel:
+        raise ValueError('缺少原文件路径')
+    src = catalog.safe(DOC / src_rel)
+    if not src.is_file():
+        raise ValueError('原文件不存在或已移动')
+    shelf_key = str(d.get('shelf') or '').strip()
+    if not shelf_key or shelf_key not in catalog.shelves():
+        raise ValueError('请选择有效的目标知识库')
+    sub_parts = _clean_rel_parts(str(d.get('subfolder') or ''))
+    new_name = str(d.get('new_name') or src.name).strip()
+    if not new_name or '/' in new_name or '\\' in new_name or new_name in ('.', '..') or new_name.endswith('.') or _RE_BAD_SEG.search(new_name) or os.path.isreserved(new_name):
+        raise ValueError('请输入有效的文件名')
+    if src.suffix and not new_name.lower().endswith(src.suffix.lower()):
+        new_name += src.suffix
+    dest = catalog.safe(DOC.joinpath(shelf_key, *sub_parts, new_name))
+    if dest == src:
+        raise ValueError('目标路径与原位置相同')
+    if dest.exists():
+        raise ValueError('目标位置已存在同名文件，未覆盖')
+
+    with LOCK, catalog.connection() as c:
+        h = source.key(src)
+        catalog.move(c, src, dest, h, '手动移动', '在资料管理中移动或重命名')
+        catalog.reconcile(c)
+        snapshots.clear()
+        inventory(True)
+    return {'ok': True, 'path': catalog.rel(dest)}
+
+
+def _handle_delete_file(d: dict) -> dict:
+    src_rel = str(d.get('path') or '').strip()
+    if not src_rel:
+        raise ValueError('缺少待删除文件路径')
+    src = catalog.safe(DOC / src_rel)
+    if not src.is_file():
+        raise ValueError('文件不存在或已删除')
+
+    with LOCK:
+        sides = catalog.speech.sidecars(src) if src.suffix.lower() in catalog.MEDIA else []
+        _send_to_recycle_bin(src)
+        for q in sides:
+            if q.is_file():
+                try:
+                    _send_to_recycle_bin(q)
+                except OSError:
+                    pass
+        if DB_PATH.exists():
+            with open_db(DB_PATH, timeout=15.0) as c:
+                catalog.reconcile(c)
+        snapshots.clear()
+        inventory(True)
+    return {'ok': True, 'deleted': src_rel}
+
+
 def dispatch(action: str, d: dict):
     if action in ('correct', 'create', 'undo', 'assign'):
         with LOCK:
@@ -930,6 +1056,12 @@ def dispatch(action: str, d: dict):
             raise ValueError('无效的更新链接')
         webbrowser.open(url)
         return {'ok': True}
+    if action == 'mkdir':
+        return _handle_mkdir(d)
+    if action == 'moveFile':
+        return _handle_move_file(d)
+    if action == 'deleteFile':
+        return _handle_delete_file(d)
     raise ValueError('操作不存在')
 
 
