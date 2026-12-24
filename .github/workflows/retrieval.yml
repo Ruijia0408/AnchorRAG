@@ -1,0 +1,83 @@
+name: Verify and attach offline retrieval bundle
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+      timestamps:
+        description: ZIP entry dates in manifest order (JSON)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Verify pinned files and reproduce the local ZIP
+        env:
+          DATES: ${{ inputs.timestamps }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, shutil, subprocess, zipfile
+          from pathlib import Path
+          from model_manifest import FILES
+          dates = json.loads(os.environ['DATES'])
+          files = FILES['bge'] + FILES['rank']
+          with zipfile.ZipFile('retrieval.zip', 'w') as z:
+              for (name, size, sha, url), date in zip(files, dates, strict=True):
+                  subprocess.run(['curl', '-fsSL', '--retry', '4', '--retry-all-errors', '-o', 'model.bin', url], check=True)
+                  with open('model.bin','rb') as f:
+                      if Path(f.name).stat().st_size != size or hashlib.file_digest(f, 'sha256').hexdigest() != sha:
+                          raise ValueError(name)
+                      f.seek(0)
+                      info = zipfile.ZipInfo(name, tuple(date))
+                      info.create_system = 0
+                      info.external_attr = 0o100666 << 16
+                      with z.open(info, 'w') as out:
+                          shutil.copyfileobj(f, out)
+          with open('retrieval.zip','rb') as f:
+              if hashlib.file_digest(f, 'sha256').hexdigest() != os.environ['SHA256']:
+                  raise ValueError('ZIP does not match local package')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-zip
+          path: retrieval.zip
+          compression-level: 0
+          retention-days: 1
+  attach:
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-zip
+      - name: Attach only to a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(sha256sum retrieval.zip | cut -d' ' -f1)" == "$SHA256" ]]
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+          file="AnchorRAG-${TAG#v}-win-x64-retrieval.zip"
+          mv retrieval.zip "$file"
+          gh release upload "$TAG" "$file"
