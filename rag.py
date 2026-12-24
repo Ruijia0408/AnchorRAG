@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import index_state
+import phrase_rank
 import functools
 import io
 import json
@@ -329,11 +330,15 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
             str(folder),
             'select id,body,v from vec where exists(select 1 from origin where origin.id=vec.id and in_scope(path))',
         )
+        locations = []
         if rows:
             dense = matrix @ embedding()
             lex = bm25.get_scores(q_terms)
             mixed = dense + 0.15 * lex / max(float(np.max(lex)), 1e-8)
-            candidates = list(np.argsort(-mixed)[:max(12, limit * 2)])
+            order = np.argsort(-mixed)
+            exact = phrase_rank.literal_indices(q, rows)
+            locations.extend(phrase_rank.locations(db, rows, exact, 'origin', docs, key))
+            candidates = phrase_rank.include(order, list(order[:max(12, limit * 2)]), exact)
             try:
                 scores = None
                 if batch_rank:
@@ -349,6 +354,7 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                 warnings.append(f'重排序不可用 {exc}')
                 ranked = candidates
 
+            ranked = phrase_rank.prioritize(ranked, exact)
             if enhance:
                 ranked, trace = anchor_qa.select(q, ranked, rows, bm25, terms, limit)
                 if trace:
@@ -387,6 +393,8 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                     'part': part_no,
                     'text': body,
                     'also': paths[1:],
+                    'same_text_sources': [{'file': str(Path(path).relative_to(docs)), 'page': page}
+                                          for path, page, _ in paths[1:]],
                 })
 
         if not text_only and table_exists(db, 'branch'):
@@ -403,7 +411,7 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                         rank_cache.update(zip(texts, rank_batch(q, texts)))
                     except Exception as exc:
                         warnings.append(f'结构重排回退为逐条推理 {exc}')
-                paths = structure.search(db, q, limit, embedding, terms, rerank, allowed, prime=prime if batch_rank else None, scope_key=str(folder))
+                paths = structure.search(db, q, limit, embedding, terms, rerank, allowed, prime=prime if batch_rank else None, scope_key=str(folder), locations=locations)
                 if paths:
                     result['structures'] = paths
                 stat = structure.stats(db)
@@ -412,6 +420,15 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
             except Exception as exc:
                 warnings.append(f'结构检索暂不可用 {str(exc)[:150]}')
 
+        shown = {(h['file'], h['page']) for h in result['hits'] + result.get('structures', [])}
+        extra = {}
+        for loc in locations:
+            ref = loc['file'], loc['page']
+            if ref not in shown:
+                extra.setdefault(ref, loc)
+        if extra:
+            result['other_phrase_locations'] = list(extra.values())
+            result['phrase_hint'] = '另有相同片段，可能来自不同上下文。仅供定位，引用前请核实原页。'
         if len(result['hits']) > 1:
             differences = lib.usage3.discrepancies(result['hits'], limit=3)
             if differences:

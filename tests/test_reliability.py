@@ -87,7 +87,9 @@ class SearchTests(unittest.TestCase):
                 batch.failed.add('qwen')
                 batch.errors.append('长度上限')
                 return None
-            return '- 上半页' if batch.qwen.call_count == 2 else '- 下半页'
+            if batch.qwen.call_count == 2:
+                return 'invalid json'
+            return '{"lines":["上半页"]}' if batch.qwen.call_count == 3 else '{"lines":["下半页"]}'
         batch = Mock(model='9B',errors=[],failed=set())
         batch.qwen.side_effect = predict
         with tempfile.TemporaryDirectory() as tmp, patch.object(pages3,'store',Path(tmp)), patch.object(pages3,'display',return_value=raw.getvalue()):
@@ -95,7 +97,7 @@ class SearchTests(unittest.TestCase):
                 result = pages3.first_pass(None,1,'test',batch)
                 self.assertIsInstance(result,pages3.SplitOutline)
                 self.assertEqual(result, '- 上半页\n- 下半页')
-            self.assertEqual(batch.qwen.call_count,3)
+            self.assertEqual(batch.qwen.call_count,4)
             dec = policy.decide(None,None,1,{'uid':'123','visual':True},{'state':'candidate','reason':'分区转录'},None)
             self.assertEqual(dec['action'],'image')
 

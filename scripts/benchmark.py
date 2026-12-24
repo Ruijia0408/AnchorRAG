@@ -45,13 +45,20 @@ def run(cases):
                                   batch_rank=True)
         hits = result['hits'] + result.get('structures', [])
         matched = any((h['file'],h['page']) == (case['file'],case['page']) for h in hits)
-        results.append(dict(**case,found=matched,seconds=round(time.perf_counter()-start,3),
-                            warnings=result['warnings']))
+        same_text = any((s['file'],s['page']) == (case['file'],case['page'])
+                        for h in hits for s in h.get('same_text_sources', []))
+        literal = any((s['file'],s['page']) == (case['file'],case['page'])
+                      for s in result.get('other_phrase_locations', []))
+        results.append(dict(**case,found=matched,including_same_text=matched or same_text,
+                            located=matched or same_text or literal,
+                            seconds=round(time.perf_counter()-start,3),warnings=result['warnings']))
     if not results:
         raise ValueError('请先建立课程索引')
     timing = sorted(x['seconds'] for x in results)
     summary = dict(count=len(results),found=sum(x['found'] for x in results),
                    median=statistics.median(timing),p95=timing[(len(timing)*95-1)//100],
+                   including_same_text=sum(x['including_same_text'] for x in results),
+                   located=sum(x['located'] for x in results),
                    mode='reranked',
                    warnings=sum(bool(x['warnings']) for x in results))
     write_json(BACKGROUND / ('benchmark-' + summary['mode'] + '.json'), dict(summary=summary,results=results))

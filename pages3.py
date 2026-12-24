@@ -420,8 +420,26 @@ def needs_vision(obj: dict) -> bool:
     return bool(obj['visual'] and (obj['mixed'] or obj['draw'] or obj['bad'] or not obj['native'].strip()))
 
 
+class FlatOutline(str):
+    """Searchable, bounded transcription. Graph topology is not verified."""
+
+
 class SplitOutline(str):
     """Regions can overlap or break formulas. Always require the original page."""
+
+
+def _seam(image):
+    # Prefer a whitespace gutter near the middle instead of slicing through text.
+    w, h = image.size
+    gray = np.asarray(image.convert('L'))
+    empty = (gray < 190).sum(axis=1) <= w // 500
+    center = h // 2
+    cuts = [i for i in range(max(2, h*40//100), min(h-2, h*60//100))
+            if empty[i-2:i+3].all()]
+    if cuts:
+        cut = min(cuts, key=lambda i: abs(i-center))
+        return ((0, cut), (cut, h))
+    return ((0, h*53//100), (h*47//100, h))
 
 
 def _read_regions(data, batch, guard):
@@ -431,37 +449,49 @@ def _read_regions(data, batch, guard):
     parts = []
     with Image.open(io.BytesIO(data)) as image:
         w, h = image.size
-        for top, bottom in ((0, h * 53 // 100), (h * 47 // 100, h)):
+        for top, bottom in _seam(image):
             if guard:
                 guard()
             crop = io.BytesIO()
             image.crop((0, top, w, bottom)).save(crop, format='PNG')
-            part = batch.qwen(crop.getvalue(), {
-                'prompt': PROMPT_STRUCTURE + '这是局部截图。最多三级缩进，禁止推测截断内容。',
-                'limit': 4096,
-            }, guard=guard)
+            import visual_recovery
+            part = visual_recovery.recover(batch, crop.getvalue(), guard)
+            if not part and 'qwen' not in batch.failed:
+                part = batch.qwen(crop.getvalue(), {
+                    'prompt': PROMPT_STRUCTURE + '这是局部截图。最多三级缩进，禁止推测截断内容。',
+                    'limit': 2048,
+                }, guard=guard)
             if not part:
                 return None
             structure.parse(part)
             parts.append(part)
-    result = SplitOutline('\n'.join(parts))
+    left, right = (part.splitlines() for part in parts)
+    for n in range(min(len(left),len(right)-1,8), 0, -1):
+        if left[-n:] == right[:n] and len(''.join(right[:n])) >= 12:
+            right = right[n:]
+            break
+    result = SplitOutline('\n'.join(left + right))
     structure.parse(result)
     return result
 
 
-def first_pass(path: Path, page_no: int, uid: str, batch: Batch, guard=None) -> str | None:
+def first_pass(path: Path, page_no: int, uid: str, batch: Batch, guard=None, *, recovery=False) -> str | None:
     import structure
 
     outline_path = store / f'{uid}.{batch.model}.outline'
     if outline_path.is_file():
         return outline_path.read_text('utf-8')
+    flat_path = outline_path.with_suffix('.flat-v1')
+    if flat_path.is_file():
+        return FlatOutline(flat_path.read_text('utf8'))
     split_path = outline_path.with_suffix('.regions')
     if split_path.is_file():
         return SplitOutline(split_path.read_text('utf8'))
     data = display(path, page_no, 1800)
     before = len(batch.errors)
-    body = batch.qwen(data, 'structure', guard=guard)
-    retry = False
+    import visual_recovery
+    retry = recovery or bool(visual_recovery.directory_rows(data))
+    body = None if retry else batch.qwen(data, 'structure', guard=guard)
     if body:
         try:
             structure.parse(body)
@@ -469,13 +499,28 @@ def first_pass(path: Path, page_no: int, uid: str, batch: Batch, guard=None) -> 
             if str(exc) != '结构层级异常':
                 raise
             retry = True
-    elif len(batch.errors) > before and '长度上限' in batch.errors[-1]:
+    elif len(batch.errors) > before and ('长度上限' in batch.errors[-1] or 'timed out' in batch.errors[-1]):
+        if 'timed out' in batch.errors[-1]:
+            batch.reset_server()
         batch.failed.discard('qwen')
         batch.errors.pop()
         retry = True
     if retry:
-        body = _read_regions(data, batch, guard)
-        outline_path = split_path
+        flat = visual_recovery.recover(batch, data, guard)
+        if flat:
+            structure.parse(flat)
+            body = FlatOutline(flat)
+            outline_path = flat_path
+        else:
+            if len(batch.errors) > before and ('长度上限' in batch.errors[-1] or 'timed out' in batch.errors[-1]):
+                if 'timed out' in batch.errors[-1]:
+                    batch.reset_server()
+                batch.failed.discard('qwen')
+                batch.errors.pop()
+            if 'qwen' in batch.failed:
+                return None
+            body = _read_regions(data, batch, guard)
+            outline_path = split_path
     if body:
         if guard:
             guard()

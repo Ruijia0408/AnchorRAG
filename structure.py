@@ -270,7 +270,9 @@ def store(conn, path: Path, h: str, page: int, uid: str, body: str, vector_fn, g
     if verified and issues:
         raise ValueError('请检查层级或未解决的标记。每层缩进两个空格。')
     reason = check(nodes, obj, issues)
-    from pages3 import SplitOutline
+    from pages3 import FlatOutline, SplitOutline
+    if isinstance(body, FlatOutline):
+        reason = '平铺转录，请核对图形关系、上下标和表格列对应'
     if isinstance(body, SplitOutline):
         reason = '分区转录，边界可能重复或截断，请核对整页'
 
@@ -340,9 +342,9 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
     from pages3 import Batch, first_pass
 
     todo = conn.execute("""
-        select path,h,page,source_page.uid from source_page left join outline using(uid)
+        select path,h,page,source_page.uid,state from source_page left join outline using(uid)
         where visual=1 and (state is null or (state='failed' and
-            (? or (model not like '%/v7' and (reason like '%长度上限%' or reason='结构层级异常')))))
+            (? or (model not like '%/v8' and (reason like '%长度上限%' or reason='结构层级异常' or reason like '%超时%')))))
         group by source_page.uid order by state='failed' desc,path,page
     """, (int(retry),)).fetchall()
     warnings: list[str] = []
@@ -351,7 +353,7 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
 
     total = len(todo)
     with Batch() as batch:
-        for i, (path_str, h, page, uid) in enumerate(todo, 1):
+        for i, (path_str, h, page, uid, state) in enumerate(todo, 1):
             p = Path(path_str)
 
             def guard():
@@ -365,10 +367,10 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
                     gate(p, i, total, page)
                 guard()
                 assert_current(conn, p, h, page, uid)
-                body = first_pass(p, page, uid, batch, guard)
+                body = first_pass(p, page, uid, batch, guard, recovery=state=='failed')
                 if not body:
                     raise ValueError('；'.join(batch.errors) or '千问未返回内容')
-                store(conn, p, h, page, uid, body, vector_fn, guard, model=f'Qwen3.5-{batch.model}/v7')
+                store(conn, p, h, page, uid, body, vector_fn, guard, model=f'Qwen3.5-{batch.model}/v8')
                 if hasattr(gate, 'between_pages'):
                     gate.between_pages()
             except InterruptedError:
@@ -387,15 +389,18 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
                     batch.errors.clear()
                 with conn:
                     conn.execute(
-                        'insert or replace into outline values(?,?,?,?,?)',
-                        (uid, f'Qwen3.5-{batch.model}/v7', 'failed', message, time.time_ns() // 1000),
+                        "insert into outline values(?,?,?,?,?) on conflict(uid) do update set "
+                        "model=excluded.model,state=excluded.state,reason=excluded.reason,updated=excluded.updated "
+                        "where outline.state='failed'",
+                        (uid, f'Qwen3.5-{batch.model}/v8', 'failed', message, time.time_ns() // 1000),
                     )
     return warnings
 
 
-def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda _: True, prime=None, scope_key=None) -> list[dict]:
+def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda _: True, prime=None, scope_key=None, locations=None) -> list[dict]:
     """Rank semantic paths separately so model text never passes as native text."""
     import numpy as np
+    import phrase_rank
     import rag
     import rounds
 
@@ -411,21 +416,27 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
     dense = matrix @ embedding()
     lex = bm25.get_scores(terms_fn(q))
     mixed = dense + 0.20 * lex / max(1e-8, float(np.max(lex)))
-    candidates = [k for k in np.argsort(-mixed)[:8] if lex[k] > 0 or dense[k] > 0.52]
+    order = np.argsort(-mixed)
+    exact = phrase_rank.literal_indices(q, rows)
+    if locations is not None:
+        locations.extend(phrase_rank.locations(conn, rows, exact, 'branch', source.docs, source.key))
+    candidates = phrase_rank.include(order, [k for k in order[:8] if lex[k] > 0 or dense[k] > 0.52], exact)
 
     out: list[dict] = []
     seen: set[str] = set()
     if prime and candidates:
         prime([rows[k][1] for k in candidates])
-    for k in sorted(candidates, key=lambda idx: rerank(rows[idx][1]), reverse=True):
+    ranked = sorted(candidates, key=lambda idx: rerank(rows[idx][1]), reverse=True)
+    for k in phrase_rank.prioritize(ranked, exact):
         idx, text, _ = rows[k]
-        if rerank(text) < -4 and q not in text:
+        if rerank(text) < -4 and k not in exact:
             continue
         query_rows = conn.execute("""
             select path,h,page,b.uid,state,reason
             from branch b join source_page using(uid) join outline using(uid)
             where b.id=? and in_scope(path) order by state='verified' desc,path
         """, (idx,))
+        primary = None
         for path_str, h, page, uid, state, reason in query_rows:
             if uid in seen:
                 continue
@@ -433,6 +444,11 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
             try:
                 assert_current(conn, p, h, page, uid)
             except (ValueError, OSError):
+                continue
+            if primary is not None:
+                primary['same_text_sources'].append({'file': str(p.relative_to(source.docs)), 'page': page})
+                if len(primary['same_text_sources']) >= 8:
+                    break
                 continue
             lines = text.splitlines()
             paths = [line for line in lines if ' → ' in line]
@@ -456,9 +472,10 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
             marks = rounds.tags(conn, uid, details(conn, uid))
             if marks:
                 entry['color_emphasis'] = marks
+            entry['same_text_sources'] = []
+            primary = entry
             out.append(entry)
             seen.add(uid)
-            break
         if len(out) >= min(3, limit):
             break
     return out

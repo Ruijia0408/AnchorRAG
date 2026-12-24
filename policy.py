@@ -59,6 +59,9 @@ def decide(conn, path, page_no: int, obj: dict, visual: dict | None, check: dict
     if obj.get('error') or (visual and visual['state'] == 'failed'):
         return _result('提取失败', 'image', obj.get('error') or visual.get('reason') or '视觉提取失败')
 
+    if visual and (visual.get('reason') or '').startswith('平铺转录'):
+        reason = check.get('reason') if check and check['state'] == 'risk' else ''
+        return _result('平铺转录', 'image', reason or visual['reason'])
     if visual and visual.get('reason', '').startswith('分区转录'):
         return _result('分区转录', 'image', visual['reason'])
     if cue is None:

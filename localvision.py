@@ -215,10 +215,16 @@ class Batch:
         is_9b = self.model == '9B'
         folder = big if is_9b else _resolve_4b_dir()
         gguf = 'Qwen3.5-9B-Q4_K_M.gguf' if is_9b else 'Qwen3.5-4B-Q5_K_M.gguf'
+        # Allow partial GPU offload when a laptop shares VRAM with other apps.
+        layers = '99'
+        if is_9b and not self.cpu:
+            _, total, free = detect_gpu(force=True)
+            if total and 5400 <= free < 7150:
+                layers = '23'
         device_args = (
             ['--device', 'none', '-ngl', '0', '--no-mmproj-offload', '-t', '6']
             if self.cpu
-            else ['--device', 'Vulkan0', '-ngl', '99']
+            else ['--device', 'Vulkan0', '-ngl', layers]
         )
         args = [
             root / 'engine/llama-server.exe',

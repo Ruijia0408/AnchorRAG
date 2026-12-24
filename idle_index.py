@@ -166,9 +166,11 @@ def quality(db, gate) -> dict:
             continue
         outline = db.execute('select state,reason from outline where uid=?', (uid,)).fetchone()
         if outline and (outline[0] == 'failed' or
-                        (outline[0] == 'candidate' and outline[1].startswith('分区转录'))):
+                        (outline[0] == 'candidate' and (outline[1] or '').startswith(('分区转录', '平铺转录')))):
+            check = rounds.audit(db, uid)
+            detail = check['reason'] if check and check['state'] == 'risk' else outline[1]
             summary.append({'file': str(Path(name).relative_to(DOCS)), 'page': page,
-                            'extra_review': True, 'reason': outline[1], 'priority': 'high'})
+                            'extra_review': True, 'reason': detail, 'priority': 'high'})
             continue
         check = rounds.audit(db, uid)
         qa = {'extra_review': True, 'reason': check['reason']} if check and check['state'] in ('risk', 'failed') else usage3.assess(data)
@@ -214,7 +216,7 @@ def single() -> int:
             write('warnings.json', {'warnings': warnings})
             write('quality.json', checked)
             report = {
-                'schema': 7, 'visual': structure.stats(db),
+                'schema': 8, 'visual': structure.stats(db),
                 'review': len(checked['review']), 'possible_conflicts': len(checked['possible_conflicts']),
                 'files': count, 'found': len(snapshot), 'chunks': chunks,
                 'warnings': len(warnings), 'finished': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -278,7 +280,7 @@ def watch() -> int:
             else:
                 sig = fingerprint()
                 comp = get('complete.json')
-                if comp.get('schema') == 7 and sig == comp.get('fingerprint') and DB_PATH.exists():
+                if comp.get('schema') == 8 and sig == comp.get('fingerprint') and DB_PATH.exists():
                     status('索引已同步')
                     delay = max(45, delay)
                 elif sig != prev:
