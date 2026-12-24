@@ -1,14 +1,16 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.0.6-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.7-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**AnchorRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  
+**AnchorRAG** 是一款面向个人学习、科研与文档整理的 **本地索引与存储的多模态 RAG + MCP（Model Context Protocol）知识库系统**。
 它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（DeepSeek Harness / Antigravity / Claude Desktop / Cursor）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
 
 ---
 
 [运行维护、备份恢复与评测](OPERATIONS.md)
+
+管理中心的**系统设置**提供运行诊断、备份与恢复、软件更新、使用指引和反馈入口。使用云端 AI 客户端时，客户端请求的片段和图片可能进入云端上下文。
 
 ## 核心特性
 
@@ -49,6 +51,8 @@ cd AnchorRAG
 # .\setup.ps1 -WithMedia
 ```
 也可以直接双击 **`setup.bat`** 完成虚拟环境 `.venv` 创建、依赖安装、目录初始化与 MCP 配置生成。
+
+初次安装缺少必选模型时，安装程序会提示模型未就绪（退出码 2），可打开管理中心下载。
 
 ### 第 2 步：放置本地模型与引擎
 本仓库**不包含**大体积模型权重与二进制引擎，请按需下载放入对应目录（运行 `python scripts/check_env.py` 可随时检查缺失项）：

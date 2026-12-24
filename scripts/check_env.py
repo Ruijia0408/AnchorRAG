@@ -73,8 +73,11 @@ def main():
         ('可选', 'Silero VAD 语音活动检测', ['models/silero-vad/silero_vad.onnx'],
          '下载 silero_vad.onnx 放至 models/silero-vad/'),
     ]
+    missing_models = []
     for level, name, paths, hint in models:
         ok = check_files(paths)
+        if not ok and level == '必选':
+            missing_models.append(name)
         tag = 'OK  ' if ok else ('MISS' if level == '必选' else 'OPT ')
         print(f'  [{tag}] ({level}) {name}')
         if not ok:
@@ -88,7 +91,8 @@ def main():
     if not asr_ok:
         print('          -> 如需转写本地录音/网课，下载 sherpa-onnx-qwen3-asr-0.6B-int8 解压至 models/')
 
-    ff = (ROOT / 'engine/ffmpeg.exe').is_file() or bool(shutil.which('ffmpeg'))
+    ff = all((ROOT / f'engine/{tool}.exe').is_file() or shutil.which(tool)
+             for tool in ('ffmpeg', 'ffprobe'))
     print(f"  [{'OK  ' if ff else 'OPT '}] (可选) FFmpeg / FFprobe")
     if not ff:
         print('          -> 如需处理音视频，安装 FFmpeg 并加入 PATH 或将 ffmpeg.exe/ffprobe.exe 放入 engine/')
@@ -96,6 +100,9 @@ def main():
     if missing_core:
         print('\n[提示] 存在缺失的核心依赖，请运行: pip install -r requirements.txt')
         sys.exit(1)
+    if missing_models:
+        print('请启动管理中心下载必选模型：' + '、'.join(missing_models))
+        sys.exit(2)
     print('\n环境检查完成。纯文本/PDF 检索需 BGE 模型；扫描件/拍照 PPT 需 llama-server + Qwen3.5-9B。')
 
 if __name__ == '__main__':

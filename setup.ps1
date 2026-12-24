@@ -29,9 +29,13 @@ $venvPy = Join-Path $Root '.venv\Scripts\python.exe'
 if (-not (Test-Path $venvPy)) {
     Write-Host '[2/5] 正在创建虚拟环境 .venv ...'
     & $pyCmd.Source -m venv (Join-Path $Root '.venv')
+    if ($LASTEXITCODE -ne 0) { throw '创建虚拟环境失败' }
 } else {
     Write-Host '[2/5] 已存在 .venv，跳过创建。'
 }
+
+& $venvPy -c "import sys; sys.exit(sys.version_info < (3,12))"
+if ($LASTEXITCODE -ne 0) { throw '现有虚拟环境需要 Python 3.12 或更高版本' }
 
 # 3. Install Python dependencies
 Write-Host '[3/5] 正在安装核心 Python 依赖 (requirements.txt) ...'
@@ -53,7 +57,13 @@ foreach ($d in @('Documents\00_自动归类', 'Archive', 'Background', 'Memory',
 # 5. Generate MCP config & check models/engine
 Write-Host '[5/5] 正在生成 MCP 配置并检查本地模型/引擎 ...'
 & $venvPy (Join-Path $Root 'scripts\generate_mcp_config.py')
+if ($LASTEXITCODE -ne 0) { throw '生成 MCP 配置失败' }
 & $venvPy (Join-Path $Root 'scripts\check_env.py')
+if ($LASTEXITCODE -eq 2) {
+    Write-Warning '程序已安装，检索模型尚未就绪。请双击 start_console.bat 打开管理中心，完成模型下载。'
+    exit 2
+}
+if ($LASTEXITCODE -ne 0) { throw '环境检查失败，请按上方提示修复后重试' }
 
 Write-Host ''
 Write-Host '初始化完成！' -ForegroundColor Green

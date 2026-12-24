@@ -307,7 +307,8 @@ function progressInfo() {
   const finished = media.filter(x => ['done', 'risk', 'silent'].includes(x.state) && (!x.visual || ['done', 'risk'].includes(x.visual.state))).length;
   const remIndex = Math.max(0, count - doneFiles);
   const remMedia = Math.max(0, media.length - finished);
-  const rem = remIndex + pending + awaiting + remMedia;
+  const failed = (v.failed || 0) + (v.checks?.failed || 0);
+  const rem = remIndex + pending + awaiting + remMedia + failed;
   const { base, done: batchDone } = batchTrack(rem);
   const hasData = count > 0 || media.length > 0;
   const complete = hasData && rem === 0;
@@ -328,9 +329,10 @@ function progressInfo() {
     else if (awaiting > 0) phase = active ? '正在本地核验' : '待继续核验';
     else if (remIndex > 0) phase = active ? '正在建立索引' : '待继续索引';
     else if (remMedia > 0) phase = active ? '正在处理音视频' : '待处理音视频';
+    if (!active && failed && rem === failed) phase = '有失败页，点击进度重试';
     note = `${phase} · 剩余 ${rem} ${unit}（本批 ${batchDone} / ${base}）`;
   }
-  const badge = m.paused && !active ? '已暂停' : complete ? '已就绪' : active ? '处理中' : live;
+  const badge = m.paused && !active ? '已暂停' : complete ? '已就绪' : active ? '处理中' : failed ? '待重试' : live;
   return { note, badge, pct, complete, active };
 }
 
@@ -380,7 +382,9 @@ function detailProgress() {
   const ready = (v.verified || 0) + (c.vision || 0) + (c.native || 0) + (c.rules || 0);
   const needImg = (c.risk || 0) + (v.failed || 0) + (c.failed || 0);
   const wait = (v.pending || 0) + (v.awaiting_review || 0);
-  const footHtml = needImg ? btn('health', '查看疑点页', 'scan-eye', 'white') : '';
+  const failed = (v.failed || 0) + (c.failed || 0);
+  const footHtml = (needImg ? btn('health', '查看疑点页', 'scan-eye', 'white') : '') +
+    (failed ? btn('retryIndex', '重试失败页', 'refresh-cw', 'green', manual.running || D.monitor.busy ? 'disabled' : '') : '');
   modal('本地知识处理', `
     <div class="progHead">
       <div class="between"><span>${esc(note)}</span><b>${pct}%</b></div>
@@ -388,7 +392,7 @@ function detailProgress() {
       <small class="sub">当前状态：${esc(badge)}${v.total ? ` · 共 ${v.total} 页需视觉处理` : ''}</small>
     </div>
     <div class="progGrid">
-      <div class="progCard ok"><span>可直读正文</span><b>${ready}</b><small>已核验通过，分析免看图</small></div>
+      <div class="progCard ok"><span>可直读正文</span><b>${ready}</b><small>含规则放行和机器核验</small></div>
       <div class="progCard warn"><span>需回查原图</span><b>${needImg}</b><small>含疑点及超长/异常页</small></div>
       <div class="progCard"><span>待本地处理</span><b>${wait}</b><small>${v.pending ? `待提取 ${v.pending} · ` : ''}待核验 ${v.awaiting_review || 0}</small></div>
     </div>
@@ -397,9 +401,9 @@ function detailProgress() {
       <div class="between row"><span>视觉核验通过</span><b>${c.vision || 0} 页</b></div>
       <div class="between row"><span>文本对照 / 规则放行</span><b>${(c.native || 0) + (c.rules || 0)} 页</b></div>
       <div class="between row"><span>检出疑点（需看原图）</span><b>${c.risk || 0} 页</b></div>
-      <div class="between row"><span>超长或异常转原图</span><b>${(v.failed || 0) + (c.failed || 0)} 页</b></div>
+      <div class="between row"><span>提取失败 / 复核失败</span><b>${v.failed || 0} / ${c.failed || 0} 页</b></div>
     </details>
-    <p class="sub gap">接电且电脑空闲时后台自动推进；超长或检出疑点的页面在分析时会自动回查原图，不会漏内容。</p>`, footHtml);
+    <p class="sub gap">接电且电脑空闲时后台自动推进；重试会同步资料并重新处理失败项。公式和疑点请对照原图确认。</p>`, footHtml);
 }
 
 function libraryCards() {
@@ -749,7 +753,7 @@ function settings() {
   const m = D.monitor;
   mainTarget().innerHTML =
     pagehead('后台设置', '自动预处理仅在接电、空闲且负载较低时执行。')
-    + `<div class="grid"><section class="panel"><h2>启动条件</h2>${controls.map(([k, n, min, max]) => `<label for="${k}">${n}</label><input type="number" min="${min}" max="${max}" id="${k}" value="${m.settings[k]}">`).join('')}<div class="gap">${btn('saveConfig', '保存设置', 'check', 'green')}</div></section><div><section class="panel" id="state">${stateBox()}</section><section class="panel"><h2>本地存储</h2><p class="sub gap">${esc(D.root)}</p><div class="gap">${btn('folder', '打开知识库目录', 'folder-open', 'white', 'data-folder="base"')}</div></section></div></div>`;
+    + `<div class="grid"><section class="panel"><h2>启动条件</h2>${controls.map(([k, n, min, max]) => `<label for="${k}">${n}</label><input type="number" min="${min}" max="${max}" id="${k}" value="${m.settings[k]}">`).join('')}<div class="gap">${btn('saveConfig', '保存设置', 'check', 'green')}${btn('resetAsk', '恢复默认')}</div></section><div><section class="panel" id="state">${stateBox()}</section><section class="panel"><h2>数据与维护</h2>${m.backup_error ? chip(m.backup_error, 'amber') : ''}<p class="sub gap">${esc(D.root)}</p><div class="line gap">${btn('backups', '备份与恢复', 'download', 'light')}${btn('diagnose', '运行诊断', 'eye')}${btn('folder', '打开知识库目录', 'folder-open', 'white', 'data-folder="base"')}</div></section></div></div>`;
 }
 
 async function extras() {
@@ -771,7 +775,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('mcpSetup', '接入 AI 工具', 'plug-zap', 'light')}${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('updateInfo', '软件更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '—')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('mcpSetup', '接入 AI 工具', 'plug-zap', 'light')}${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('updateInfo', '软件更新', 'refresh-cw', 'white')}${btn('about', '关于与反馈', 'info')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '—')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料保存在本机。云端 AI 客户端调用的原文与图片可能进入云端上下文。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -1205,6 +1209,36 @@ async function openModelWizard(isFirstRun = false) {
 }
 
 /* ==================== Global Action Dispatcher ==================== */
+function backupDialog(b) {
+  const rows = b.entries.map(x => `<div class="between row"><span>${esc(new Date(x.time * 1000).toLocaleString())}
+    <small class="sub">${x.id.startsWith('weekly-') ? '自动' : '手动'} · ${bytes(x.size)}</small></span>
+    ${btn('restoreCopy', '校验并恢复副本', '', 'white', 'data-id="' + esc(x.id) + '"')}</div>`).join('');
+  modal('备份与恢复', `<div class="hwBanner"><b>已保存 ${b.entries.length} 份 · 可用空间 ${bytes(b.free)}</b>
+    <small class="sub">包含索引、记忆、经验和常用设置。原始资料、模型和报告需另行备份。个人记录依赖当前 Windows 账户。</small></div>
+    <div class="between gap"><span>每周自动备份</span>${btn('backupMode', b.weekly ? '已开启 · 关闭' : '开启', '', b.weekly ? 'green' : 'white', 'data-v="' + (b.weekly ? 'off' : 'on') + '"')}</div>
+    <p class="sub gap">管理中心运行时，距上次备份满 7 天后在空闲时备份。自动备份满 3 份暂停，请移走旧备份。</p>
+    ${b.full && b.weekly ? chip('已满 3 份，请整理备份目录', 'amber') : ''}
+    ${b.error ? `<p class="error">${esc(b.error)}</p>` : ''}
+    <p class="sub gap">恢复副本会写入独立的 restored 目录，不覆盖或切换当前数据库。</p>
+    ${rows || '<p class="sub gap">还没有备份</p>'}`,
+    btn('folder', '打开目录', 'folder-open', 'white', 'data-folder="backups"') +
+    btn('backupNow', b.running ? '备份中…' : b.available ? '立即备份' : '尚未建库', 'download', 'green', b.running || !b.available ? 'disabled' : ''));
+}
+
+function diagnosticDialog(r) {
+  const row = (label, value, ok) => `<div class="between row"><span>${esc(label)}</span>${chip(value, ok ? '' : 'amber')}</div>`;
+  const failed = r.pages.failed + r.review_failed;
+  modal('运行诊断', `<div class="hwBanner"><b>AnchorRAG v${esc(r.version)} · ${esc(r.system)} · Python ${esc(r.python)}</b>
+    <small class="sub">磁盘可用 ${bytes(r.free)} · ${r.pages.done} / ${r.pages.total} 页已提取</small></div>
+    ${r.free < 2 ** 30 ? chip('可用空间不足 1 GB，请及时清理', 'amber') : ''}
+    <h3 class="gap">数据库快速检查</h3>
+    ${Object.entries(r.databases).map(([name, state]) => row(name, state, state === '正常')).join('')}
+    ${row('提取失败 / 复核失败', r.pages.failed + ' / ' + r.review_failed, !failed)}
+    <h3 class="gap">模型文件</h3>${Object.entries(r.models).map(([name, ok]) => row(name, ok ? '已安装' : name.startsWith('BGE') ? '必选 · 缺失' : '可选 · 未安装', ok)).join('')}
+    <p class="sub gap">导出到本地 Reports，只记录以上环境与统计信息，不包含文档内容、资料路径或日志。</p>`,
+    btn('modelWizard', '管理模型') + btn('feedback', '反馈问题') + btn('exportDiagnostics', '导出诊断', 'download', 'green'));
+}
+
 function updateDialog() {
   const u = D.update;
   const active = ['checking', 'downloading', 'installing', 'waiting'].includes(u.stage);
@@ -1241,7 +1275,7 @@ function showUpdate(u) {
 async function act(el) {
   const { do: a, v, k, id, n, h, folder } = el.dataset;
   if (a === 'close') return dlg.close();
-  if (!D) return refresh(true);
+  if (!D && !['diagnose', 'exportDiagnostics', 'folder', 'backups', 'restoreCopy', 'feedback', 'backupMode', 'backupNow', 'modelWizard'].includes(a)) return refresh(true);
   if (dlg.open && Object.hasOwn(dlg.task || {}, a)) return dlg.task[a]();
 
   switch (a) {
@@ -1270,6 +1304,44 @@ async function act(el) {
       return say(total ? `已清理：文档残留 ${r.doc_rows} 条 · 音视频残留 ${r.media_rows} 条 · 缓存文件 ${r.disk_files} 个（释放 ${bytes(r.freed_bytes)}）` : '当前没有已移除文件的残留缓存');
     }
     case 'modelWizard': return openModelWizard(false);
+    case 'backups':
+    case 'backupMode':
+    case 'backupNow': {
+      if (a === 'backupNow') say('正在备份并校验数据库…');
+      const before = modalRev;
+      const b = await api(a, { weekly: v === 'on' });
+      if (before === modalRev) backupDialog(b);
+      if (a === 'backupNow') say('备份完成');
+      return;
+    }
+    case 'restoreCopy': {
+      say('正在校验并恢复到独立目录…');
+      const r = await api(a, { id });
+      return modal('副本恢复完成', `<p>已恢复至备份目录下的 ${esc(r.folder)}。当前数据库未切换。</p><p class="sub gap">切换前请关闭管理中心、后台监视器和 MCP，按 OPERATIONS.md 的说明操作。</p>`,
+        btn('backups', '返回') + btn('folder', '打开目录', 'folder-open', 'green', 'data-folder="backups"'));
+    }
+    case 'diagnose': return diagnosticDialog(await api(a));
+    case 'exportDiagnostics': {
+      const r = await api(a);
+      return modal('诊断已导出', '<p>' + esc(r.file) + '</p>', btn('folder', '打开报告目录', 'folder-open', 'green', 'data-folder="reports"'));
+    }
+    case 'about': return modal('关于 AnchorRAG',
+      `<div class="hwBanner"><b>AnchorRAG v${esc(D.version)} · MIT License</b><small class="sub">个人多模态知识库与 MCP 服务</small></div>
+      <p class="gap">索引和资料保存在本机。接入云端 AI 时，客户端请求的片段、原图和记录可能进入云端上下文。更新检查会连接 GitHub。</p>
+      <p class="sub gap">反馈前请检查截图和附件，避免包含私人资料。</p>`,
+      btn('feedback', '反馈问题') + btn('guideModal', '使用指引') + btn('updateInfo', '软件更新', 'refresh-cw', 'green'));
+    case 'feedback': return api(a);
+    case 'resetAsk': return modal('恢复后台默认设置', '<p>仅重置空闲时间、CPU 和 GPU 使用率上限、最低可用显存。资料、模型和更新偏好不会改变。</p>', btn('close', '取消') + btn('resetSettings', '恢复默认', '', 'green'));
+    case 'resetSettings':
+      D.monitor.settings = await api(a);
+      dlg.close();
+      go(view);
+      return say('后台设置已恢复默认');
+    case 'retryIndex':
+      manual = await api('index', { retry: true });
+      dlg.close();
+      go('home');
+      return say('已启动索引同步和失败页重试');
     case 'updateInfo': return updateDialog();
     case 'updateMode': return showUpdate(await api(a, { mode: v }));
     case 'installUpdate':
@@ -1455,7 +1527,7 @@ async function connect() {
   if (D.need_setup && !dlg.open) openModelWizard(true).catch(() => {});
 }
 
-connect().catch(e => { panel.innerHTML = empty('circle-alert', '无法读取本机数据', e.message); });
+connect().catch(e => { panel.innerHTML = empty('circle-alert', '无法读取本机数据', e.message, btn('diagnose', '运行诊断') + btn('backups', '备份与恢复')); });
 setInterval(() => { if ($('#updateDetails') || manual.running || D?.download?.running || ++tick2 % 4 === 0) poll(); }, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 document.addEventListener('keydown', e => {

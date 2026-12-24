@@ -38,6 +38,7 @@ from dbcore import APP_VERSION, BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, atomic
 import catalog
 import idle_index as bg
 import localvision
+import maintenance
 
 BASE = ROOT
 DOC = DOCS
@@ -270,6 +271,7 @@ def monitor() -> dict:
         'state': state, 'live': live, 'paused': paused, 'busy': busy,
         'info': status, 'ac': bg.ac(), 'idle': bg.idle(),
         'settings': bg.config(), 'complete': bg.get('complete.json'),
+        'backup_error': bg.get('backup-result.json').get('error', ''),
         'warnings': bg.get('warnings.json').get('warnings', []),
     }
 
@@ -476,8 +478,68 @@ def _check():
             error='', url=f'{updater.RELEASES}/tag/v{latest}')
 
 
+BACKUP_JOB = threading.Lock()
+
+
+def _backup(restore_id=None, weekly=False):
+    import msvcrt
+
+    if not BACKUP_JOB.acquire(blocking=False):
+        raise ValueError('正在执行其他备份任务')
+    try:
+        with (BACKGROUND / 'backup.lock').open('a+b') as handle:
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise ValueError('另一管理中心正在备份') from exc
+            if weekly and not maintenance.backup_status(BASE)['due']:
+                return
+            return maintenance.snapshot(BASE, restore_id, weekly)
+    finally:
+        BACKUP_JOB.release()
+
+
+def weekly_backup():
+    try:
+        plan = maintenance.backup_status(BASE)
+        if plan['weekly'] and plan['full']:
+            bg.write('backup-result.json', {'error': '每周备份已满 3 份，请移走旧备份'})
+        elif plan['due'] and DB_PATH.is_file():
+            if _backup(weekly=True):
+                bg.write('backup-result.json', {'error': ''})
+    except Exception as exc:
+        bg.write('backup-result.json', {'error': str(exc)[:160]})
+
+
+def maintenance_action(action, d):
+    if action in ('diagnose', 'exportDiagnostics'):
+        try:
+            visual = visual_stats()
+        except sqlite3.Error:
+            visual = {}
+        report = maintenance.diagnostics(BASE, machine()['models'], visual)
+        if action == 'exportDiagnostics':
+            return {'file': maintenance.export(BASE, report)}
+        return report
+    if action == 'backupMode':
+        if type(d.get('weekly')) is not bool:
+            raise ValueError('无效的自动备份设置')
+        bg.write('backup-mode.json', {'weekly': d['weekly']})
+        bg.write('backup-result.json', {'error': ''})
+    if action == 'backupNow':
+        _backup()
+        bg.write('backup-result.json', {'error': ''})
+    if action == 'restoreCopy':
+        if not d.get('id'):
+            raise ValueError('请选择已有备份')
+        return {'folder': _backup(d['id'])}
+    return dict(maintenance.backup_status(BASE), running=BACKUP_JOB.locked(),
+                error=bg.get('backup-result.json').get('error', ''))
+
+
 def _busy():
-    return manual['running'] or dl_snapshot()['running'] or fetch_state['running'] or IMPORT_LOCK.locked()
+    return BACKUP_JOB.locked() or manual['running'] or dl_snapshot()['running'] or fetch_state['running'] or IMPORT_LOCK.locked()
 
 
 def _install(latest, automatic):
@@ -703,7 +765,7 @@ def info(data: dict) -> dict:
         return r
 
 
-def index_run() -> None:
+def index_run(retry=False) -> None:
     def gate(p, n, t, pg):
         if bg.FLAG.exists():
             raise InterruptedError('用户已暂停')
@@ -714,11 +776,14 @@ def index_run() -> None:
         import rag
 
         with open_db(DB_PATH, timeout=30.0) as c:
-            warnings = rag.sync(c, gate=gate, vision=True, retry=False)
+            warnings = rag.sync(c, gate=gate, vision=True, retry=retry)
             checked = bg.quality(c, gate)
             bg.write('quality.json', checked)
             bg.write('warnings.json', {'warnings': warnings})
-        manual.update(message='索引更新完成', warnings=warnings)
+            import structure
+            stats = structure.stats(c)
+        failed = stats['failed'] + stats.get('checks', {}).get('failed', 0)
+        manual.update(message=f'本轮结束，仍有 {failed} 页失败' if failed else '索引更新完成', warnings=warnings)
     except InterruptedError as exc:
         manual.update(message=str(exc))
     except Exception as exc:
@@ -941,7 +1006,7 @@ def _handle_index(_d: dict) -> dict:
         if bg.FLAG.exists():
             raise ValueError('请先恢复后台处理')
         manual.update(running=True, message='正在更新', current=0, file='', warnings=[])
-        threading.Thread(target=index_run, daemon=True).start()
+        threading.Thread(target=index_run, args=(_d.get('retry') is True,), daemon=True).start()
     return manual
 
 
@@ -1079,6 +1144,13 @@ def _handle_install_client(d: dict) -> dict:
 
 
 def dispatch(action: str, d: dict):
+    if action in ('diagnose', 'exportDiagnostics', 'backups', 'backupMode', 'backupNow', 'restoreCopy'):
+        return maintenance_action(action, d)
+    if action == 'resetSettings':
+        return _handle_settings(bg.DEFAULT)
+    if action == 'feedback':
+        webbrowser.open(f'https://github.com/{UPDATE_REPO}/issues/new/choose')
+        return {'ok': True}
     if action in ('correct', 'create', 'undo', 'assign'):
         with LOCK:
             r = catalog.action(action, d)
@@ -1147,7 +1219,10 @@ def dispatch(action: str, d: dict):
     if action == 'index':
         return _handle_index(d)
     if action == 'folder':
-        os.startfile(str({'documents': DOC, 'reports': REPORTS, 'base': BASE}[d['folder']]))
+        destination = {'documents': DOC, 'reports': REPORTS, 'base': BASE,
+                       'backups': BACKGROUND / 'backups'}[d['folder']]
+        destination.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(destination))
         return {}
     if action == 'saveStyle':
         import library3
@@ -1362,11 +1437,16 @@ def main() -> None:
         else:
             webbrowser.open(url)
     server.timeout = 1
-    next_check = 0
-    while time.monotonic() - LAST < 300 or manual['running'] or dl_snapshot()['running'] or UPDATE_JOB.locked():
+    next_backup = next_check = 0
+    while time.monotonic() - LAST < 300 or manual['running'] or dl_snapshot()['running'] or UPDATE_JOB.locked() or BACKUP_JOB.locked():
         if '--test' not in sys.argv and time.monotonic() >= next_check:
             schedule_update()
             next_check = time.monotonic() + 30
+        if '--test' not in sys.argv and time.monotonic() >= next_backup:
+            if not UPDATE_JOB.locked() and not _busy() and not sync_busy():
+                next_backup = time.monotonic() + 3600
+                if bg.get('backup-mode.json').get('weekly') is True:
+                    threading.Thread(target=weekly_backup, daemon=False).start()
         server.handle_request()
     server.server_close()
 
