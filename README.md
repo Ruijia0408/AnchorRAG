@@ -3,6 +3,10 @@
 [![Version](https://img.shields.io/badge/version-v1.1.0-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+**第一次使用？[点击下载 Windows 安装版（178 MiB）](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.0/AnchorRAG-1.1.0-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.0/AnchorRAG-1.1.0-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.0/AnchorRAG-1.1.0-win-x64-retrieval.zip)
+
+普通用户只需下载安装版。安装后保留两个默认模型，点击「校验并补齐」。模型下载慢时再选离线包。
+
 **AnchorRAG** 是一款面向个人学习、科研与文档整理的 **本地索引与存储的多模态 RAG + MCP（Model Context Protocol）知识库系统**。
 它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（DeepSeek Harness / Antigravity / Claude Desktop / Cursor）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
 
@@ -43,7 +47,7 @@
 
 ## 安装与首次使用（Windows 10/11 x64）
 
-在 [Releases](https://github.com/Ruijia0408/AnchorRAG/releases) 查看对应版本附件。以下是 1.1.0 的安装方式；如尚未提供该版附件，请使用对应源码或自行构建。GitHub 自动生成的 Source code ZIP 不含运行环境。
+在 [Releases](https://github.com/Ruijia0408/AnchorRAG/releases) 查看对应版本附件。GitHub 自动生成的 Source code ZIP 不含运行环境。
 
 | 方式 | 怎么启动 | 适合谁 |
 | --- | --- | --- |

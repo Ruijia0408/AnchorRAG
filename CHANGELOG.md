@@ -5,13 +5,13 @@ All notable changes to **AnchorRAG** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 1.1.0 — 本地候选版
+## [Unreleased]
+
+## [1.1.0](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.0) - 2026-12-24
 
 - Windows 安装程序、便携包、可选离线检索包；分开设置程序、资料和模型目录。
 - 首次引导、组件校验与断点续传、真实示例检索。修复旧版只下载 ONNX 结构而缺少权重的问题。
 - 增加 Codex、VS Code 配置合并和通用 JSON 接入说明。
-
-## [Unreleased]
 
 ## [1.0.7] - 2026-12-24
 
