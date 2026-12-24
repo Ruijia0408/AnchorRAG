@@ -1,0 +1,189 @@
+"""Install stable AnchorRAG source releases; never extract the entire repository."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+
+from dbcore import atomic_write, write_json
+
+REPO = 'Ruijia0408/AnchorRAG'
+RELEASES = f'https://github.com/{REPO}/releases'
+LIMIT = 24 * 1024 * 1024
+REQUIRED = {'VERSION', 'control.py', 'rag.py', 'dbcore.py', 'idle_index.py',
+            'console/app.js', 'console/index.html', 'requirements.txt'}
+
+
+def version(value):
+    if not re.fullmatch(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}', value):
+        raise ValueError('仅支持稳定版 x.y.z')
+    return tuple(map(int, value.split('.')))
+
+
+def latest_release():
+    try:
+        req = urllib.request.Request(RELEASES + '/latest', method='HEAD')
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            latest = resp.geturl().removeprefix(RELEASES + '/tag/v')
+        version(latest)
+    except (OSError, ValueError):
+        with urllib.request.urlopen(f'https://api.github.com/repos/{REPO}/releases/latest', timeout=8) as resp:
+            data = json.load(resp)
+        if data['draft'] or data['prerelease']:
+            raise ValueError('无稳定版本')
+        latest = data['tag_name'].removeprefix('v')
+        version(latest)
+    return latest
+
+
+def managed(name):
+    return name in {'VERSION', 'LICENSE', 'README.md', 'OPERATIONS.md', 'CHANGELOG.md',
+                    'requirements.txt', 'requirements-media.txt', 'setup.ps1', 'setup.bat',
+                    'start_console.bat', 'start_index.bat', 'start_memory.bat'} or bool(
+        re.fullmatch(r'(?:scripts/)?[a-zA-Z0-9_]+\.py|console/[\w-]+\.(?:js|css|svg|ico|html|json|txt)', name))
+
+
+def archive(tag):
+    version(tag)
+    url = f'https://codeload.github.com/{REPO}/zip/refs/tags/v{tag}'
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        if resp.geturl() != url:
+            raise ValueError('下载地址异常')
+        payload = resp.read(LIMIT + 1)
+    if len(payload) > LIMIT:
+        raise ValueError('更新包过大')
+    files, seen = {}, set()
+    with zipfile.ZipFile(io.BytesIO(payload)) as z:
+        prefix = f'AnchorRAG-{tag}/'
+        if sum(i.file_size for i in z.infolist()) > LIMIT:
+            raise ValueError('解压大小超限')
+        for item in z.infolist():
+            if not item.filename.startswith(prefix):
+                raise ValueError('更新包目录错误')
+            name = item.filename[len(prefix):]
+            if not managed(name):
+                continue
+            if name.casefold() in seen:
+                raise ValueError('更新包文件重名')
+            seen.add(name.casefold())
+            body = z.read(item)
+            if name.endswith('.py'):
+                compile(body, name, 'exec')
+            files[name] = body
+    if not REQUIRED <= files.keys() or files['VERSION'].strip() != tag.encode():
+        raise ValueError('更新包不完整或版本不符')
+    return files
+
+
+def target(root, name):
+    path = root / name
+    if not managed(name) or path.resolve() != path:
+        raise ValueError('更新路径异常')
+    return path
+
+
+def installed_files(root, current):
+    """Use the previous install receipt, falling back to the original tag for a fresh ZIP install."""
+    receipt = root / 'Background/updates/installed.json'
+    if receipt.exists():
+        data = json.loads(receipt.read_bytes())
+        if data['version'] == current:
+            files = {}
+            for name, digest in data['hashes'].items():
+                path = target(root, name)
+                if path.exists():
+                    body = path.read_bytes()
+                    if hashlib.sha256(body).hexdigest() != digest:
+                        raise ValueError(f'{name} 有本地修改，已停止自动覆盖')
+                    files[name] = body
+            return files
+    return archive(current)
+
+
+def recover(root):
+    journal = root / 'Background/update-pending.json'
+    if not journal.exists():
+        return
+    record = json.loads(journal.read_bytes())
+    folder = root / 'Background/updates' / record['backup']
+    if not re.fullmatch(r'backup-[a-z0-9_]+', record['backup']):
+        raise ValueError('无效的更新备份')
+    for name, existed in reversed(record['files'].items()):
+        path = target(root, name)
+        if existed:
+            atomic_write(path, (folder / name).read_bytes())
+        else:
+            path.unlink(missing_ok=True)
+    receipt = root / 'Background/updates/installed.json'
+    if (folder / 'installed.json').is_file():
+        atomic_write(receipt, (folder / 'installed.json').read_bytes())
+    else:
+        receipt.unlink(missing_ok=True)
+    journal.unlink()
+
+
+def probe(root):
+    # A separate interpreter must load the installed modules, not the console's cached ones.
+    command = "import sys; sys.path.insert(0,'packages'); import control,rag,structure,rounds"
+    result = subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', command], cwd=root,
+                            capture_output=True, timeout=45,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    if result.returncode:
+        raise RuntimeError('新版启动检查失败，请检查依赖：' +
+                           result.stderr.decode('utf8', 'replace').strip()[-160:])
+
+
+def apply(root, current, latest, old, new):
+    """Caller holds the index lock. Keep old code until a fresh process passes the probe."""
+    if (root / '.git').exists():
+        raise ValueError('Git 开发目录请使用 Git 更新')
+    if version(latest) <= version(current) or (root / 'VERSION').read_text().strip() != current:
+        raise ValueError('当前版本已变化，请重启管理中心')
+    if new['VERSION'].strip() != latest.encode() or old['VERSION'].strip() != current.encode():
+        raise ValueError('更新源版本不匹配')
+    journal = root / 'Background/update-pending.json'
+    if journal.exists():
+        raise RuntimeError('存在未完成更新，请重新启动管理中心')
+    changed = {}
+    for name in sorted(old.keys() | new.keys(), key=lambda n: (n == 'VERSION', n)):
+        path = target(root, name)
+        original = path.read_bytes() if path.exists() else None
+        if original == new.get(name):
+            continue
+        if original is not None and (name not in old or
+                original.replace(b'\r\n', b'\n') != old[name].replace(b'\r\n', b'\n')):
+            raise ValueError(f'{name} 有本地修改，已停止自动覆盖')
+        changed[name] = original
+    backups = root / 'Background/updates'
+    backups.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix='backup-', dir=backups))
+    for name, body in changed.items():
+        if body is not None:
+            atomic_write(folder / name, body)
+    record = dict(backup=folder.name, files={n: b is not None for n, b in changed.items()})
+    receipt = backups / 'installed.json'
+    if receipt.exists():
+        atomic_write(folder / 'installed.json', receipt.read_bytes())
+    write_json(folder / 'manifest.json', record)
+    write_json(journal, record)
+    try:
+        for name in changed:
+            if name in new:
+                atomic_write(root / name, new[name])
+            else:
+                (root / name).unlink(missing_ok=True)
+        probe(root)
+        write_json(receipt, dict(version=latest, hashes={
+            name: hashlib.sha256(body).hexdigest() for name, body in new.items()
+        }))
+        journal.unlink()
+    except Exception:
+        recover(root)
+        raise

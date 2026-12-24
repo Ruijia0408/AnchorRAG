@@ -771,7 +771,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('mcpSetup', '接入 AI 工具', 'plug-zap', 'light')}${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.0.4')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('mcpSetup', '接入 AI 工具', 'plug-zap', 'light')}${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('updateInfo', '软件更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '—')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -1205,6 +1205,39 @@ async function openModelWizard(isFirstRun = false) {
 }
 
 /* ==================== Global Action Dispatcher ==================== */
+function updateDialog() {
+  const u = D.update;
+  const active = ['checking', 'downloading', 'installing', 'waiting'].includes(u.stage);
+  const status = u.message || (u.error ? '更新失败' : u.has_update ? '发现新版本 v' + u.latest :
+    u.checked_at ? '已是最新版本' : '尚未检查');
+  const modes = [['auto', '自动安装'], ['notify', '仅提醒'], ['off', '关闭自动检查']];
+  const controls = modes.filter(([key]) => !u.development || key !== 'auto')
+    .map(([key, label]) => btn('updateMode', label, key === u.mode ? 'check' : '',
+      key === u.mode ? 'green' : 'white', 'data-v="' + key + '" aria-pressed="' + (key === u.mode) + '"')).join('');
+  const checked = u.checked_at ? ' · 上次检查 ' + new Date(u.checked_at * 1000).toLocaleString() : '';
+  const hint = u.development ? '开发目录请用 Git 更新。' :
+    '自动安装会在任务空闲时备份并替换程序文件，保留资料、模型和设置。重启管理中心和 MCP 客户端后生效。';
+  const canInstall = u.has_update && !active && !u.development && !u.error;
+  return modal('软件更新',
+    `<div class="hwBanner" id="updateDetails"><b>${esc(status)}</b><small class="sub">当前运行 v${esc(u.current)}${esc(checked)}</small></div>
+    ${u.error ? `<p class="error">${esc(u.error)}</p>` : ''}
+    <div class="line gap">${controls}</div>
+    <p class="sub gap">管理中心启动时及运行期间每 6 小时检查 GitHub 正式版。关闭后仍可手动检查。</p>
+    <p class="sub gap">${hint}</p>
+    ${u.notes ? `<pre class="promptPreview gap">${esc(u.notes)}</pre>` : ''}`,
+    btn('openRelease', '发布页') +
+    (!active && u.stage !== 'installed' ? btn('checkUpdate', '立即检查', 'refresh-cw') : '') +
+    (canInstall ? btn('installUpdate', '立即更新', 'download', 'green') : btn('close', '关闭')));
+}
+
+function showUpdate(u) {
+  if (!u || !D) return;
+  const changed = JSON.stringify(u) !== JSON.stringify(D.update);
+  D.update = u;
+  if (changed && dlg.open && $('#updateDetails')) updateDialog();
+  window.syncUpdateBar?.();
+}
+
 async function act(el) {
   const { do: a, v, k, id, n, h, folder } = el.dataset;
   if (a === 'close') return dlg.close();
@@ -1237,23 +1270,10 @@ async function act(el) {
       return say(total ? `已清理：文档残留 ${r.doc_rows} 条 · 音视频残留 ${r.media_rows} 条 · 缓存文件 ${r.disk_files} 个（释放 ${bytes(r.freed_bytes)}）` : '当前没有已移除文件的残留缓存');
     }
     case 'modelWizard': return openModelWizard(false);
-    case 'updateInfo': {
-      const u = D.update || {};
-      return modal(
-        `发现新版本 v${u.latest || ''}`,
-        `<div class="hwBanner"><div class="between"><b>AnchorRAG v${esc(u.latest || '')} 已发布</b><span class="tag">当前 v${esc(u.current || D.version || '')}</span></div><small class="sub">前往 GitHub Releases 查看更新包或拉取最新代码。</small></div>${u.notes ? `<pre class="promptPreview gap">${esc(u.notes)}</pre>` : ''}`,
-        btn('close', '稍后再说') + btn('openRelease', '前往下载', 'download', 'green')
-      );
-    }
-    case 'checkUpdate': {
-      say('正在检查更新…');
-      const u = await api('checkUpdate', { force: true });
-      D.update = u;
-      window.syncUpdateBar?.();
-      if (u.error) return say('检查更新失败（请检查网络）：' + u.error);
-      if (u.has_update) return act({ dataset: { do: 'updateInfo' } });
-      return say(`当前已是最新版本 (v${u.current})`);
-    }
+    case 'updateInfo': return updateDialog();
+    case 'updateMode': return showUpdate(await api(a, { mode: v }));
+    case 'installUpdate':
+    case 'checkUpdate': return showUpdate(await api(a));
     case 'openRelease': return api('openRelease', { url: D.update?.url || '' });
     case 'model': {
       const res = await api('model', { model: $('#model').value });
@@ -1392,6 +1412,7 @@ async function poll() {
   polling = true;
   try {
     const p = await api('pulse');
+    showUpdate(p.update);
     const done = manual.running && !p.manual.running;
     const dlDone = D.download?.running && !p.download?.running && p.download?.stage === 'done';
     manual = p.manual;
@@ -1430,12 +1451,12 @@ async function connect() {
   api('theme', { dark: document.documentElement.dataset.theme === 'dark' }).catch(() => {});
   await refresh(true);
   await poll();
-  api('checkUpdate', { force: false }).then(u => { if (D && u) { D.update = u; window.syncUpdateBar?.(); } }).catch(() => {});
+  window.syncUpdateBar?.();
   if (D.need_setup && !dlg.open) openModelWizard(true).catch(() => {});
 }
 
 connect().catch(e => { panel.innerHTML = empty('circle-alert', '无法读取本机数据', e.message); });
-setInterval(() => { if (manual.running || D?.download?.running || ++tick2 % 4 === 0) poll(); }, 3000);
+setInterval(() => { if ($('#updateDetails') || manual.running || D?.download?.running || ++tick2 % 4 === 0) poll(); }, 3000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 document.addEventListener('keydown', e => {
   if (e.key === '/' && !dlg.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {

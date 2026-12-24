@@ -20,6 +20,18 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
+import updater
+from dbcore import write_json
+
+if __name__ == '__main__' and (Path(__file__).resolve().parent / 'Background/update-pending.json').exists():
+    import msvcrt
+    root = Path(__file__).resolve().parent
+    with (root / 'Background/sync.lock').open('a+b') as recovery_lock:
+        recovery_lock.seek(0)
+        msvcrt.locking(recovery_lock.fileno(), msvcrt.LK_LOCK, 1)
+        updater.recover(root)
+    os.execv(sys.executable, [sys.executable, '-X', 'utf8', *sys.argv])
+
 import psutil
 
 from dbcore import APP_VERSION, BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, atomic_write, open_db, read_json, table_exists
@@ -37,8 +49,8 @@ AUTH = threading.Lock()
 LOCK = threading.RLock()
 IMPORT_LOCK = threading.Lock()
 DL_LOCK = threading.Lock()
-UPD_LOCK = threading.Lock()
-UPDATE_REPO = 'Ruijia0408/AnchorRAG'
+UPD_LOCK = threading.RLock()
+UPDATE_REPO = updater.REPO
 UPDATE_TTL = 6 * 3600
 _upd_state: dict = {
     'current': APP_VERSION, 'latest': APP_VERSION, 'has_update': False,
@@ -425,8 +437,14 @@ def cancel_download() -> dict:
 
 
 def _parse_ver(s: str) -> tuple[int, ...]:
-    nums = [int(x) for x in re.findall(r'\d+', (s or '').lstrip('vV'))[:4]]
-    return tuple(nums) if nums else (0,)
+    return updater.version(s.removeprefix('v'))
+
+
+UPDATE_PREFS = BACKGROUND / 'update-mode.json'
+MODES = ('off', 'notify', 'auto')
+UPDATE_JOB = threading.Lock()
+_upd_state.update(mode=read_json(UPDATE_PREFS).get('mode', 'notify'), stage='idle',
+                  message='', development=(BASE / '.git').exists())
 
 
 def update_snapshot() -> dict:
@@ -434,72 +452,109 @@ def update_snapshot() -> dict:
         return dict(_upd_state)
 
 
-def _fetch_latest_release() -> tuple[str, str, str]:
-    """Resolve latest version without hitting GitHub REST API rate limits.
-
-    Primary: follow 302 redirect on github.com/<repo>/releases/latest -> .../tag/vX.Y.Z
-    Fallback: read raw VERSION file from main branch.
-    Optional notes: extract latest section from raw CHANGELOG.md.
-    """
-    ua = {'User-Agent': f'AnchorRAG/{APP_VERSION}'}
-    latest = ''
-    html_url = f'https://github.com/{UPDATE_REPO}/releases'
-
-    # 1. Primary: web redirect (immune to api.github.com 60 req/hr rate limit)
-    try:
-        req = urllib.request.Request(f'https://github.com/{UPDATE_REPO}/releases/latest', headers=ua, method='HEAD')
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            final_url = resp.geturl()
-        m = re.search(r'/releases/tag/v?([^/?#]+)', final_url)
-        if m:
-            latest = m.group(1).strip()
-            html_url = final_url
-    except Exception:
-        pass
-
-    # 2. Fallback: raw VERSION file on main branch
-    if not latest:
-        req = urllib.request.Request(f'https://raw.githubusercontent.com/{UPDATE_REPO}/main/VERSION', headers=ua)
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            latest = resp.read().decode('utf-8').strip().lstrip('vV')
-        if latest:
-            html_url = f'https://github.com/{UPDATE_REPO}/releases/tag/v{latest}'
-
-    if not latest:
-        raise RuntimeError('未能解析最新版本号')
-
-    # 3. Best-effort release notes from raw CHANGELOG.md (never fails update check)
-    notes = ''
-    try:
-        req = urllib.request.Request(f'https://raw.githubusercontent.com/{UPDATE_REPO}/main/CHANGELOG.md', headers=ua)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            cl = resp.read().decode('utf-8', errors='ignore')
-        m = re.search(rf'## \[{re.escape(latest)}\][^\n]*\n(.*?)(?=\n## \[|\Z)', cl, re.S)
-        if m:
-            notes = m.group(1).strip()[:1200]
-    except Exception:
-        pass
-    return latest, html_url, notes
-
-
-def check_update(force: bool = False) -> dict:
-    now = time.time()
+def _status(stage, message='', **fields):
     with UPD_LOCK:
-        if not force and _upd_state['checked_at'] and now - _upd_state['checked_at'] < UPDATE_TTL:
-            return dict(_upd_state)
+        _upd_state.update(stage=stage, message=message, **fields)
+
+
+def _check():
+    _status('checking', '正在检查更新…')
+    latest = updater.latest_release()
+    notes = ''
+    available = _parse_ver(latest) > _parse_ver(APP_VERSION)
+    if available:
+        try:
+            req = f'https://raw.githubusercontent.com/{UPDATE_REPO}/v{latest}/CHANGELOG.md'
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                cl = resp.read(65536).decode('utf-8', errors='ignore')
+            match = re.search(rf'## \[{re.escape(latest)}\][^\n]*\n(.*?)(?=\n## \[|\Z)', cl, re.S)
+            if match:
+                notes = match.group(1).strip()[:1200]
+        except OSError:
+            pass
+    _status('idle', latest=latest, has_update=available, notes=notes, checked_at=time.time(),
+            error='', url=f'{updater.RELEASES}/tag/v{latest}')
+
+
+def _busy():
+    return manual['running'] or dl_snapshot()['running'] or fetch_state['running'] or IMPORT_LOCK.locked()
+
+
+def _install(latest, automatic):
+    import msvcrt
+    _status('downloading', f'正在下载并校验 v{latest}…')
+    new = updater.archive(latest)
+    old = updater.installed_files(BASE, APP_VERSION)
+    with (BACKGROUND / 'sync.lock').open('a+b') as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            _status('waiting', '索引忙，等待空闲后继续')
+            return
+        with UPD_LOCK:
+            if automatic and _upd_state['mode'] != 'auto':
+                _status('idle')
+                return
+            if _busy():
+                _status('waiting', '等待当前任务完成')
+                return
+            _status('installing', '正在备份并安装，请勿关闭…')
+        updater.apply(BASE, APP_VERSION, latest, old, new)
+    _status('installed', f'已安装 v{latest}，请重启管理中心和 MCP 客户端', has_update=False)
+
+
+def _run_update(action):
     try:
-        latest, html_url, notes = _fetch_latest_release()
-        has_upd = _parse_ver(latest) > _parse_ver(APP_VERSION)
-        with UPD_LOCK:
-            _upd_state.update(
-                current=APP_VERSION, latest=latest, has_update=has_upd,
-                url=html_url, notes=notes, checked_at=time.time(), error='',
-            )
-            return dict(_upd_state)
+        state = update_snapshot()
+        if action == 'check' or time.time() - state['checked_at'] >= UPDATE_TTL:
+            _check()
+        state = update_snapshot()
+        automatic = action != 'install' and not state.get('requested')
+        if not state['has_update']:
+            _status('idle', requested=False)
+        if state['has_update'] and not state['development'] and (not automatic or state['mode'] == 'auto'):
+            if _busy() or sync_busy():
+                _status('waiting', '等待当前任务完成')
+            else:
+                _install(state['latest'], automatic)
     except Exception as exc:
-        with UPD_LOCK:
-            _upd_state.update(current=APP_VERSION, checked_at=time.time(), error=str(exc)[:180])
-            return dict(_upd_state)
+        _status('error', error=str(exc)[:220], checked_at=time.time(), requested=False)
+    finally:
+        UPDATE_JOB.release()
+
+
+def schedule_update(action='timer'):
+    with UPD_LOCK:
+        s = _upd_state
+        if s['stage'] == 'installed' or UPDATE_JOB.locked():
+            return update_snapshot()
+        if action == 'timer' and s['stage'] != 'waiting':
+            if s['mode'] == 'off' or time.time() - s['checked_at'] < UPDATE_TTL:
+                return update_snapshot()
+        if action == 'install':
+            if s['development'] or not s['has_update']:
+                raise ValueError('没有可安装的正式版本')
+            s['requested'] = True
+        if action == 'timer' and s['stage'] == 'waiting' and (_busy() or sync_busy()):
+            return update_snapshot()
+        UPDATE_JOB.acquire()
+        s.update(stage='checking', message='正在检查更新…', error='')
+        threading.Thread(target=_run_update, args=(action,), daemon=True).start()
+        return update_snapshot()
+
+
+def change_update_mode(mode):
+    if mode not in MODES:
+        raise ValueError('无效的更新设置')
+    with UPD_LOCK:
+        if _upd_state['development'] and mode == 'auto':
+            raise ValueError('Git 开发目录请使用 Git 更新')
+        write_json(UPDATE_PREFS, {'mode': mode})
+        _upd_state.update(mode=mode)
+        if _upd_state['stage'] == 'waiting' and not _upd_state.get('requested'):
+            _status('idle')
+    return schedule_update('check') if mode != 'off' else update_snapshot()
 
 
 def _list_subdirs() -> list[str]:
@@ -1033,7 +1088,7 @@ def dispatch(action: str, d: dict):
         return overview()
     if action == 'pulse':
         return {
-            'signature': stamp(), 'visual': visual_stats(), 'monitor': monitor(),
+            'signature': stamp(), 'update': update_snapshot(), 'visual': visual_stats(), 'monitor': monitor(),
             'indexed': count('knowledge.sqlite', 'stamp'),
             'chunks': count('knowledge.sqlite', 'origin') + count('knowledge.sqlite', 'branch'),
             'manual': manual, 'download': dl_snapshot(), 'files': len(inventory()),
@@ -1111,10 +1166,14 @@ def dispatch(action: str, d: dict):
     if action == 'fetchUrl':
         return start_fetch(d)
     if action == 'checkUpdate':
-        return check_update(bool(d.get('force')))
+        return schedule_update('check')
+    if action == 'installUpdate':
+        return schedule_update('install')
+    if action == 'updateMode':
+        return change_update_mode(d.get('mode'))
     if action == 'openRelease':
         url = str(d.get('url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
-        if not url.startswith(f'https://github.com/{UPDATE_REPO}'):
+        if url not in (updater.RELEASES, update_snapshot()['url']):
             raise ValueError('无效的更新链接')
         webbrowser.open(url)
         return {'ok': True}
@@ -1226,6 +1285,8 @@ class Handler(BaseHTTPRequestHandler):
         LAST = time.monotonic()
         try:
             length = int(self.headers.get('Content-Length', 0))
+            if update_snapshot()['stage'] == 'installing' and self.path != '/pulse':
+                raise ValueError('正在安装新版，请稍后重试')
             if self.path == '/import':
                 result = ingest(self, self.headers['X-File'], length)
             else:
@@ -1301,7 +1362,11 @@ def main() -> None:
         else:
             webbrowser.open(url)
     server.timeout = 1
-    while time.monotonic() - LAST < 300 or manual['running'] or dl_snapshot()['running']:
+    next_check = 0
+    while time.monotonic() - LAST < 300 or manual['running'] or dl_snapshot()['running'] or UPDATE_JOB.locked():
+        if '--test' not in sys.argv and time.monotonic() >= next_check:
+            schedule_update()
+            next_check = time.monotonic() + 30
         server.handle_request()
     server.server_close()
 

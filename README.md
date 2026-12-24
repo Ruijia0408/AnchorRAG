@@ -1,6 +1,6 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.0.5-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.6-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **AnchorRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  

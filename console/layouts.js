@@ -243,9 +243,9 @@
   window.syncUpdateBar = function () {
     const slot = $('#wbUpdateSlot');
     if (!slot) return;
-    const u = window.D?.update;
-    if (u && u.has_update) {
-      slot.innerHTML = `<button type="button" class="wbMiniProg wbDlBar" data-do="updateInfo" title="点击查看新版本更新详情"><div class="between"><span>发现新版本</span><b>v${esc(u.latest)}</b></div><small class="sub">当前 v${esc(u.current)} · 点击查看</small></button>`;
+    const u = D?.update;
+    if (u && (u.has_update || u.stage === 'installed' || (u.error && u.mode === 'auto'))) {
+      slot.innerHTML = `<button type="button" class="wbMiniProg wbDlBar" data-do="updateInfo" title="查看软件更新"><div class="between"><span>${u.stage === 'installed' ? '更新已安装' : u.error ? '更新失败' : u.stage === 'waiting' ? '等待空闲' : u.stage === 'installing' ? '正在安装' : u.stage === 'downloading' ? '正在下载' : '发现新版本'}</span><b>v${esc(u.latest)}</b></div><small class="sub">${u.stage === 'installed' ? '请重启管理中心和 MCP 客户端' : '当前 v' + esc(u.current) + ' · 点击查看'}</small></button>`;
     } else {
       slot.innerHTML = '';
     }
