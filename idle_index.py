@@ -164,6 +164,12 @@ def quality(db, gate) -> dict:
         data = structure.evidence(db, uid)
         if not data:
             continue
+        outline = db.execute('select state,reason from outline where uid=?', (uid,)).fetchone()
+        if outline and (outline[0] == 'failed' or
+                        (outline[0] == 'candidate' and outline[1].startswith('分区转录'))):
+            summary.append({'file': str(Path(name).relative_to(DOCS)), 'page': page,
+                            'extra_review': True, 'reason': outline[1], 'priority': 'high'})
+            continue
         check = rounds.audit(db, uid)
         qa = {'extra_review': True, 'reason': check['reason']} if check and check['state'] in ('risk', 'failed') else usage3.assess(data)
         if qa and qa['extra_review']:
@@ -179,6 +185,7 @@ def quality(db, gate) -> dict:
         )
     )
     hints = usage3.discrepancies(evidence, limit=200, check=lambda: gate(ROOT, 0, 0, 0))
+    summary.sort(key=lambda r: r.get('priority') != 'high')
     return {'review': summary, 'possible_conflicts': hints, 'limit': 200, 'as_of': time.strftime('%Y-%m-%d %H:%M:%S')}
 
 
@@ -207,7 +214,7 @@ def single() -> int:
             write('warnings.json', {'warnings': warnings})
             write('quality.json', checked)
             report = {
-                'schema': 6, 'visual': structure.stats(db),
+                'schema': 7, 'visual': structure.stats(db),
                 'review': len(checked['review']), 'possible_conflicts': len(checked['possible_conflicts']),
                 'files': count, 'found': len(snapshot), 'chunks': chunks,
                 'warnings': len(warnings), 'finished': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -271,7 +278,7 @@ def watch() -> int:
             else:
                 sig = fingerprint()
                 comp = get('complete.json')
-                if comp.get('schema') == 6 and sig == comp.get('fingerprint') and DB_PATH.exists():
+                if comp.get('schema') == 7 and sig == comp.get('fingerprint') and DB_PATH.exists():
                     status('索引已同步')
                     delay = max(45, delay)
                 elif sig != prev:

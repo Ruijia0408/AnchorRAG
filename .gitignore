@@ -17,6 +17,8 @@ Background/
 Memory/
 Experience/
 Reports/
+benchmark/cache/
+benchmark/deps/
 
 # Keep Documents folder skeleton and sample guide, ignore all user documents
 Documents/*

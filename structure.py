@@ -32,6 +32,8 @@ def schema(conn) -> None:
     create table if not exists branch(uid text,part int,id text,primary key(uid,part));
     create index if not exists branch_id on branch(id);
     """)
+    import index_state
+    index_state.install(conn)
 
 
 def remember(conn, path: Path, h: str, page: int, obj: dict) -> None:
@@ -268,6 +270,9 @@ def store(conn, path: Path, h: str, page: int, uid: str, body: str, vector_fn, g
     if verified and issues:
         raise ValueError('请检查层级或未解决的标记。每层缩进两个空格。')
     reason = check(nodes, obj, issues)
+    from pages3 import SplitOutline
+    if isinstance(body, SplitOutline):
+        reason = '分区转录，边界可能重复或截断，请核对整页'
 
     vectors = []
     for part, text in enumerate(chunks(nodes), 1):
@@ -336,8 +341,9 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
 
     todo = conn.execute("""
         select path,h,page,source_page.uid from source_page left join outline using(uid)
-        where visual=1 and (state is null or (? and state='failed'))
-        group by source_page.uid order by path,page
+        where visual=1 and (state is null or (state='failed' and
+            (? or (model not like '%/v7' and (reason like '%长度上限%' or reason='结构层级异常')))))
+        group by source_page.uid order by state='failed' desc,path,page
     """, (int(retry),)).fetchall()
     warnings: list[str] = []
     if not todo:
@@ -362,7 +368,7 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
                 body = first_pass(p, page, uid, batch, guard)
                 if not body:
                     raise ValueError('；'.join(batch.errors) or '千问未返回内容')
-                store(conn, p, h, page, uid, body, vector_fn, guard, model=f'Qwen3.5-{batch.model}/v6')
+                store(conn, p, h, page, uid, body, vector_fn, guard, model=f'Qwen3.5-{batch.model}/v7')
                 if hasattr(gate, 'between_pages'):
                     gate.between_pages()
             except InterruptedError:
@@ -382,12 +388,12 @@ def run(conn, gate, vector_fn, retry: bool = False) -> list[str]:
                 with conn:
                     conn.execute(
                         'insert or replace into outline values(?,?,?,?,?)',
-                        (uid, f'Qwen3.5-{batch.model}/v6', 'failed', message, time.time_ns() // 1000),
+                        (uid, f'Qwen3.5-{batch.model}/v7', 'failed', message, time.time_ns() // 1000),
                     )
     return warnings
 
 
-def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda _: True) -> list[dict]:
+def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda _: True, prime=None, scope_key=None) -> list[dict]:
     """Rank semantic paths separately so model text never passes as native text."""
     import numpy as np
     import rag
@@ -399,7 +405,7 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
         'select 1 from branch b join source_page sp on b.uid=sp.uid '
         'where b.id=vec.id and in_scope(sp.path))'
     )
-    rows, matrix, bm25 = rag._cached_corpus(conn, 'branch', str(getattr(allowed, '__closure__', '')), sql)
+    rows, matrix, bm25 = rag._cached_corpus(conn, 'branch', scope_key, sql)
     if not rows:
         return []
     dense = matrix @ embedding()
@@ -409,6 +415,8 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
 
     out: list[dict] = []
     seen: set[str] = set()
+    if prime and candidates:
+        prime([rows[k][1] for k in candidates])
     for k in sorted(candidates, key=lambda idx: rerank(rows[idx][1]), reverse=True):
         idx, text, _ = rows[k]
         if rerank(text) < -4 and q not in text:

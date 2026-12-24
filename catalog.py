@@ -569,7 +569,7 @@ def reconcile(c, sources=None) -> bool:
     return changed
 
 
-def boundaries(scope: str) -> None:
-    ks = {course(p) for p in source.files()}
+def boundaries(scope: str, sources=None) -> None:
+    ks = {course(p) for p in (source.files() if sources is None else sources)}
     if (docs / scope).resolve() == docs.resolve() and len(ks) > 1:
         raise ValueError('为避免跨课程混用，请指定一个知识库目录。可用 library 查看各课程。')

@@ -16,10 +16,13 @@ Write-Host '=== LocalRAG One-Click Setup ===' -ForegroundColor Cyan
 # 1. Locate Python
 $pyCmd = Get-Command python -ErrorAction SilentlyContinue
 if (-not $pyCmd) {
-    Write-Host '[ERROR] 未检测到 Python，请先安装 Python 3.10+ 并勾选 Add to PATH。' -ForegroundColor Red
+    Write-Host '[ERROR] 未检测到 Python，请先安装 Python 3.12+ 并勾选 Add to PATH。' -ForegroundColor Red
     exit 1
 }
 Write-Host "[1/5] Python: $($pyCmd.Source)"
+
+& $pyCmd.Source -c "import sys; sys.exit(sys.version_info < (3,12))"
+if ($LASTEXITCODE -ne 0) { throw '请使用 Python 3.12 或更高版本' }
 
 # 2. Create .venv
 $venvPy = Join-Path $Root '.venv\Scripts\python.exe'
@@ -34,9 +37,11 @@ if (-not (Test-Path $venvPy)) {
 Write-Host '[3/5] 正在安装核心 Python 依赖 (requirements.txt) ...'
 & $venvPy -m pip install --upgrade pip
 & $venvPy -m pip install -r (Join-Path $Root 'requirements.txt')
+if ($LASTEXITCODE -ne 0) { throw '核心依赖安装失败' }
 if ($WithMedia) {
     Write-Host '[3b/5] 正在安装可选音视频依赖 (requirements-media.txt) ...'
     & $venvPy -m pip install -r (Join-Path $Root 'requirements-media.txt')
+    if ($LASTEXITCODE -ne 0) { throw '音视频依赖安装失败' }
 }
 
 # 4. Ensure runtime directories exist

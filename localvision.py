@@ -137,6 +137,17 @@ def default_model() -> str:
     return 'off'
 
 
+def qa_model() -> str:
+    if configured_model() == 'off':
+        return 'off'
+    override = os.environ.get('LOCALRAG_QA_MODEL')
+    if override == 'off':
+        return 'off'
+    if override in ('4B', '9B'):
+        return override if (has_4b() if override == '4B' else available()) else 'off'
+    return default_model()
+
+
 class Batch:
     def __init__(self, model: str | None = None, cpu: bool = False):
         self.cpu = cpu
@@ -191,6 +202,8 @@ class Batch:
             conn.close()
 
     def _ensure_server(self, detail, guard) -> None:
+        if self.model == 'off':
+            raise RuntimeError('本地视觉已关闭')
         if self.port:
             if self.llm and self.llm.poll() is not None:
                 raise RuntimeError('llama-server 已退出')

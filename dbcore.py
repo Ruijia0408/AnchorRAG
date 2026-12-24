@@ -79,12 +79,6 @@ def table_exists(conn: sqlite3.Connection, name: str) -> bool:
     )
 
 
-def data_version(conn: sqlite3.Connection) -> int:
-    """Return SQLite PRAGMA data_version for cache invalidation across connections."""
-    row = conn.execute('pragma data_version').fetchone()
-    return int(row[0]) if row else 0
-
-
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

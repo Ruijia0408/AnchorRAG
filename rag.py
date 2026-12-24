@@ -1,6 +1,8 @@
 """Hybrid local retrieval (BGE-M3 + BM25Plus + BGE-reranker), sync, and MCP entrypoint."""
 from __future__ import annotations
 
+from contextlib import closing
+import index_state
 import functools
 import io
 import json
@@ -10,7 +12,7 @@ import sys
 import threading
 from pathlib import Path
 
-from dbcore import BACKGROUND, DB_PATH, ROOT, connect, data_version, open_db, table_exists
+from dbcore import BACKGROUND, DB_PATH, ROOT, connect, open_db, table_exists
 
 root = ROOT
 if str(root / 'packages') not in sys.path:
@@ -27,7 +29,7 @@ _RE_TERM_UNI = re.compile(r'[a-z0-9_]+|[\u3400-\u9fff]')
 _RE_TERM_BI = re.compile(r'(?=([\u3400-\u9fff]{2}))')
 
 _IDX_LOCK = threading.Lock()
-_IDX_CACHE: dict[tuple[str, str], tuple[int, list, np.ndarray, object]] = {}
+_IDX_CACHE: dict[tuple[str, str], tuple[bytes, list, np.ndarray, object]] = {}
 
 
 @functools.cache
@@ -50,6 +52,27 @@ def encode(text: str, name: str = 'bge', pair: str | None = None):
     return session.run(None, {'input_ids': ids, 'attention_mask': np.ones_like(ids)})[0]
 
 
+def rank_batch(q, texts, size=4):
+    """Group similar lengths, mask padding and restore input order."""
+    tokenizer, session = model('rank')
+    ids = [tokenizer.encode(q, t).ids for t in texts]
+    order = sorted(range(len(ids)), key=lambda i: len(ids[i]))
+    scores = [0.0] * len(ids)
+    for start in range(0, len(ids), size):
+        group = order[start:start+size]
+        x = np.full((len(group), len(ids[group[-1]])), tokenizer.token_to_id('<pad>'), dtype=np.int64)
+        mask = np.zeros_like(x)
+        for row, i in enumerate(group):
+            x[row,:len(ids[i])] = ids[i]
+            mask[row,:len(ids[i])] = 1
+        values = session.run(None, {'input_ids': x, 'attention_mask': mask})[0].reshape(-1)
+        if len(values)!=len(group) or not np.isfinite(values).all():
+            raise ValueError('重排输出无效')
+        for i, v in zip(group,values):
+            scores[i] = float(v)
+    return scores
+
+
 def vector(text: str) -> np.ndarray:
     vec = encode(text)[0, 0]
     return vec / max(float(np.linalg.norm(vec)), 1e-10)
@@ -60,14 +83,14 @@ def terms(text: str) -> list[str]:
 
 
 def _cached_corpus(db: sqlite3.Connection, kind: str, scope_key: str, sql: str):
-    """Cache decoded embedding matrix and BM25Plus index per (kind, scope), keyed by SQLite data_version."""
+    """Cache decoded embedding matrix and BM25Plus index per (kind, scope), keyed by the committed corpus generation."""
     from rank_bm25 import BM25Plus
 
-    ver = data_version(db)
+    ver = index_state.generation(db) if scope_key is not None else None
     cache_key = (kind, scope_key)
     with _IDX_LOCK:
         cached = _IDX_CACHE.get(cache_key)
-        if cached and cached[0] == ver:
+        if ver and cached and cached[0] == ver:
             return cached[1], cached[2], cached[3]
 
     rows = db.execute(sql).fetchall()
@@ -78,7 +101,8 @@ def _cached_corpus(db: sqlite3.Connection, kind: str, scope_key: str, sql: str):
     with _IDX_LOCK:
         if len(_IDX_CACHE) >= 12:
             _IDX_CACHE.clear()
-        _IDX_CACHE[cache_key] = (ver, rows, matrix, bm25)
+        if ver:
+            _IDX_CACHE[cache_key] = (ver, rows, matrix, bm25)
     return rows, matrix, bm25
 
 
@@ -90,7 +114,7 @@ def sync(db: sqlite3.Connection, gate=None, vision: bool = False, retry: bool = 
     with (BACKGROUND / 'sync.lock').open('a+b') as lock:
         lock.seek(0)
         try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK if gate else msvcrt.LK_LOCK, 1)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK if gate or not vision else msvcrt.LK_LOCK, 1)
         except OSError as exc:
             raise InterruptedError('已有索引任务正在执行，请稍后重试') from exc
 
@@ -210,35 +234,57 @@ def _sync(db: sqlite3.Connection, gate) -> list[str]:
     return warnings
 
 
-def search(query: str, limit: int = 5, scope: str = '') -> dict:
-    """仅明确调用。多课程时 scope 必须指定单个相对课程目录。混合检索与本机重排序。返回提取文字和来源，structures 为层级路径，verified=false 表示待回查原图。knowledge 为模型笔记，须核对。整份分析用 full_start。"""
-    return search_index(query, limit, refresh=True, scope=scope)
+def search(query: str, limit: int = 5, scope: str = '', text_only: bool = False, check_image: bool = True, batch_rank: bool = False, refresh: bool = False) -> dict:
+    """单课程问答，默认保留结构与笔记。仅需正文时 text_only=true 跳过结构和笔记，纯图片库请保留默认。图表公式默认回看一张候选原图，可传 check_image=false 关闭。默认自动检测资料变化，refresh=true 强制同步。batch_rank 为实验选项。用 source_id 对应原文件和页码，vision 和 structures 为机器观察。"""
+    import anchor_qa
+    result = search_index(query, limit, refresh=True if refresh else None, scope=scope, text_only=text_only, enhance=True, batch_rank=batch_rank)
+    if check_image and result.get('check_page'):
+        import vision_session
+        with vision_session.session() as batch:
+            if batch is None:
+                result['warnings'].append('本地视觉已关闭或不可用，请直接核对原图。')
+            else:
+                anchor_qa.inspect_page(query, result, batch, sys.modules[__name__])
+                if 'vision' not in result:
+                    batch.reset_server()
+    return result
 
 
-def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str = '') -> dict:
+def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope: str = '', *, text_only=False, enhance=True, batch_rank=False) -> dict:
+    import anchor_qa
     import catalog
     import policy
     import structure
 
-    catalog.boundaries(scope)
     docs_resolved = docs.resolve()
     folder = (docs / scope).resolve()
     if not folder.is_relative_to(docs_resolved):
         raise ValueError('超出资料库')
 
+    # Explicit course lookups against an existing index need no library scan.
+    sources = files() if refresh is None or folder == docs_resolved else None
+    if folder == docs_resolved:
+        catalog.boundaries(scope, sources)
+
     def allowed(path) -> bool:
         return Path(path).is_relative_to(folder)
 
     with open_db(DB_PATH, timeout=120) as db:
-        partial = False
+        if all(table_exists(db, t) for t in ('branch', 'origin', 'source_page', 'vec')) and not table_exists(db, 'corpus_generation'):
+            index_state.install(db)
+        if refresh is None:
+            refresh = index_state.changed(db, sources, key)
         try:
-            warnings = sync(db) if refresh else []
+            warnings = sync(db) if refresh else (
+                [r[0] for r in db.execute("select warn from stamp where warn<>''")]
+                if table_exists(db, 'stamp') else [])
         except InterruptedError:
             warnings = ['索引正在更新，仅返回当前可核对的已索引内容。']
-            partial = True
             if not table_exists(db, 'origin'):
                 return {'warnings': warnings, 'hits': []}
 
+        if not table_exists(db, 'origin'):
+            return {'warnings': warnings + ['索引尚未生成。'], 'hits': []}
         db.create_function('in_scope', 1, allowed)
         folder_prefix = str(folder) + '\\'
         folder_space = str(folder) + ' '
@@ -262,18 +308,20 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
 
         # Load reusable knowledge cards within scope
         cards = {}
-        with lib.db() as card_db:
-            for r in card_db.execute(
-                'select * from unit where card is not null and alias is null order by checked desc,rowid desc'
-            ):
-                if r['uid'] in cards:
-                    continue
-                p = (docs / r['name']).resolve()
-                if not allowed(p) or not p.is_relative_to(docs_resolved) or not p.is_file() or key(p) != r['h']:
-                    continue
-                card = json.loads(r['card'])
-                text = ' '.join(card['points'] + card['formulas'] + card['links']) + ' ' + card['note']
-                cards[r['uid']] = (text, r)
+        if not text_only and table_exists(db, 'unit'):
+            with closing(db.cursor()) as card_db:
+                card_db.row_factory = sqlite3.Row
+                for r in card_db.execute(
+                    'select * from unit where card is not null and alias is null order by checked desc,rowid desc'
+                ):
+                    if r['uid'] in cards:
+                        continue
+                    p = (docs / r['name']).resolve()
+                    if not allowed(p) or not p.is_relative_to(docs_resolved) or not p.is_file() or key(p) != r['h']:
+                        continue
+                    card = json.loads(r['card'])
+                    text = ' '.join(card['points'] + card['formulas'] + card['links']) + ' ' + card['note']
+                    cards[r['uid']] = (text, r)
 
         rows, matrix, bm25 = _cached_corpus(
             db,
@@ -287,23 +335,33 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
             mixed = dense + 0.15 * lex / max(float(np.max(lex)), 1e-8)
             candidates = list(np.argsort(-mixed)[:max(12, limit * 2)])
             try:
-                ranked = sorted(
-                    candidates,
-                    key=lambda i: float(encode(q, 'rank', rows[i][1]).flat[0]),
-                    reverse=True,
-                )
+                scores = None
+                if batch_rank:
+                    try:
+                        scores = rank_batch(q, [rows[i][1] for i in candidates])
+                    except Exception as exc:
+                        warnings.append(f'批量重排回退为逐条推理 {exc}')
+                if scores is None:
+                    scores = [float(encode(q,'rank',rows[i][1]).flat[0]) for i in candidates]
+                ranked = sorted(candidates, key=dict(zip(candidates,scores)).get, reverse=True)
                 result['ranking'] = 'BGE-M3 + BM25 + BGE-reranker-v2-m3'
             except Exception as exc:
                 warnings.append(f'重排序不可用 {exc}')
                 ranked = candidates
 
-            for idx in ranked[:limit]:
+            if enhance:
+                ranked, trace = anchor_qa.select(q, ranked, rows, bm25, terms, limit)
+                if trace:
+                    result['selection'] = trace
+            for idx in ranked:
+                if len(result['hits']) >= limit:
+                    break
                 k, body, _ = rows[idx]
                 paths = db.execute(
                     'select path,page,part from origin where id=? and in_scope(path) order by path,page limit 4',
                     (k,),
                 ).fetchall()
-                if partial or not refresh:
+                if paths:
                     valid = []
                     for path, page, part in paths:
                         p = Path(path)
@@ -331,7 +389,7 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
                     'also': paths[1:],
                 })
 
-        if table_exists(db, 'branch'):
+        if not text_only and table_exists(db, 'branch'):
             rank_cache: dict[str, float] = {}
 
             def rerank(text: str) -> float:
@@ -340,7 +398,12 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
                 return rank_cache[text]
 
             try:
-                paths = structure.search(db, q, limit, embedding, terms, rerank, allowed)
+                def prime(texts):
+                    try:
+                        rank_cache.update(zip(texts, rank_batch(q, texts)))
+                    except Exception as exc:
+                        warnings.append(f'结构重排回退为逐条推理 {exc}')
+                paths = structure.search(db, q, limit, embedding, terms, rerank, allowed, prime=prime if batch_rank else None, scope_key=str(folder))
                 if paths:
                     result['structures'] = paths
                 stat = structure.stats(db)
@@ -375,7 +438,7 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
                 if not any(compact(body).endswith(hc) for hc in hit_compacts)
             ]
 
-        has_risk = False
+        review_pages = {}
         for section in ('hits', 'structures', 'knowledge'):
             for hit in result.get(section, []):
                 dec = policy.lookup(db, docs / hit['file'], hit['page'])
@@ -385,10 +448,12 @@ def search_index(query: str, limit: int = 5, refresh: bool = False, scope: str =
                 if dec['action'] != 'text':
                     hit['risk'] = dec['reason']
                     hit['action'] = dec['action']
-                    has_risk = True
-        if has_risk:
+                    review_pages[hit['file'],hit['page']] = dict(
+                        file=hit['file'], page=hit['page'], action=dec['action'], reason=dec['reason'])
+        if review_pages:
+            result['review_pages'] = list(review_pages.values())
             warnings.append('仅对引用的风险页查原图。local 表示等待本地核验，急用时看原图。')
-        return result
+        return anchor_qa.prepare(q, result) if enhance else result
 
 
 def original_image(file: str, page: int) -> lib.Picture:
@@ -479,6 +544,7 @@ if __name__ == '__main__':
                 'brief_available 时先 full_read(stage=brief) 复用既有归纳，按需 stage=connections、cards、source。'
                 '跨章节的共同概念只作待核对线索，检查语音状态、visual 画面进度和警告，画面内容为本机模型识别结果。'
                 '日常问答用 search；单章或单份讲义/PPT（约15-250页）优先用 read_pages，大批量先 plan_only=true 预检，不算已读。'
+                '多材料题按题干特征匹配来源，不把检索排名当成材料序号。结论标注文件页码，推断与原文分开，先答子问。'
                 'pending_local 先等本地核验或查原图，risk_pages仅候选，visual_check仅复用相同已核疑点，新冲突仍核图，核图后save_visual_check，全部疑点核实才传resolved；'
                 '优先核image_pages，R2先对照上下文，R1通常跳过。仅核正文无法确认的核心公式、关键图表、纯图，每页最多一次original_image，未解标页码；'
                 '整门课跨多文件持久化建档用 full_start、full_prepare、full_read、save_batch、full_report。'

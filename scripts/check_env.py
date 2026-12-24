@@ -1,11 +1,14 @@
 """Check Python packages, llama.cpp engine, and local models for LocalRAG."""
-import importlib, os, shutil, sys
+import importlib, os, shutil, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
+sys.path.insert(0, str(ROOT / 'packages'))
+
 CORE_PKGS = [
-    ('mcp', 'mcp'),
+    ('mcp.server.mcpserver', 'mcp>=2.3,<3'),
+    ('cryptography', 'cryptography'),
     ('pymupdf', 'pymupdf'),
     ('PIL', 'Pillow'),
     ('numpy', 'numpy'),
@@ -34,7 +37,9 @@ def main():
     missing_core = []
     for mod, pkg in CORE_PKGS:
         try:
-            importlib.import_module(mod)
+            module = importlib.import_module(mod)
+            if mod == 'tokenizers' and not hasattr(module.Tokenizer, 'enable_truncation'):
+                raise ImportError('需要 tokenizers 0.22.2')
             print(f'  [OK]   {pkg}')
         except Exception:
             print(f'  [MISS] {pkg}')
@@ -43,7 +48,12 @@ def main():
     print('\n--- 2. 可选音视频依赖 ---')
     for mod, label in OPTIONAL_PKGS:
         try:
-            importlib.import_module(mod)
+            if mod == 'sherpa_onnx':
+                legacy = ROOT / 'V1/asr/Scripts/python.exe'
+                py = os.environ.get('LOCALRAG_ASR_PYTHON') or (str(legacy) if legacy.exists() else sys.executable)
+                subprocess.run([py, '-c', 'import sherpa_onnx'], check=True, capture_output=True, timeout=20)
+            else:
+                importlib.import_module(mod)
             print(f'  [OK]   {label}')
         except Exception:
             print(f'  [OPT]  {label} (未安装，不影响文档/PDF/图片功能)')

@@ -199,6 +199,8 @@ def full_status(job: str) -> dict:
 
 def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False) -> dict:
     """千问整页提取和复查。循环至 prepare.pending=0。blocked=true 时保留任务，稍后重试，避免紧密轮询。仅允许直接改用大批原图时传 allow_image_fallback=true。"""
+    import vision_session
+    vision_session.shutdown()
     with db() as c, Batch() as batch:
         m = manifest(c, job)
         strict = m['mode'] == 'strict'
@@ -439,6 +441,8 @@ def page_image(job: str, unit: int, region: list[float] | None = None, focus: bo
 
 def local_check(job: str, unit: int) -> dict:
     """选用。疑难页查本机千问整页辨认结果，不作为原始依据。"""
+    import vision_session
+    vision_session.shutdown()
     with db() as c, Batch() as batch:
         r = get_unit(c, job, unit)
         if r['route'] == 'media':
@@ -1068,8 +1072,9 @@ def read_pages(target: str, start_page: int = 1, end_page: int = 0, limit_chars:
 
 
 def register(app) -> None:
+    from study_review import practice
     for f in (
-        library, read_pages, visual_cache.save_visual_check,
+        library, practice, read_pages, visual_cache.save_visual_check,
         full_start, full_prepare, full_status, full_read, page_image, local_check,
         revisit, full_save, save_batch, chapter_save, full_report, guide_save, get_style,
     ):

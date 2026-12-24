@@ -308,7 +308,12 @@ def connections(c, j: str) -> list[dict]:
                 for term in by_first[ch]:
                     if term in text:
                         idx[term][n] = context
-    return [{'term': t, 'units': sorted(v)} for t, v in idx.items() if len(set(v.values())) > 1]
+    results = []
+    for term, units in idx.items():
+        contexts = len(set(units.values()))
+        if contexts > 1:
+            results.append({'term': term, 'units': sorted(units), 'contexts': contexts})
+    return sorted(results, key=lambda item: (-item['contexts'], -len(item['units']), item['term']))
 
 
 def brief(c, m, start: int, amount: int, stage: str) -> dict:

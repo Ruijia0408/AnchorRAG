@@ -157,7 +157,8 @@ class Worker:
 
     def ask(self, raw: bytes):
         if not self.proc:
-            py = os.environ.get('LOCALRAG_ASR_PYTHON') or sys.executable
+            legacy = BASE / 'V1/asr/Scripts/python.exe'
+            py = os.environ.get('LOCALRAG_ASR_PYTHON') or (str(legacy) if legacy.exists() else sys.executable)
             self.proc = sp.Popen(
                 [py, '-X', 'utf8', str(BASE / 'asr_worker.py')],
                 stdin=sp.PIPE,

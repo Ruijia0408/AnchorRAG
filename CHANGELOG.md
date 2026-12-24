@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-24
+
+- 修复跨连接索引缓存失效、课程范围复用和问答视觉选择问题。
+- 文件未变时跳过同步，保留来源核对和强制刷新。支持题干匹配、批量重排、按页复核列表和分区转录重试。
+- 增加练习记录、错题复习、数据库快照恢复与本地定位评测。升级说明见 [运行维护](OPERATIONS.md)。
+
 ## [1.0.4] - 2026-12-24
 
 ### Added

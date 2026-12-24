@@ -420,15 +420,63 @@ def needs_vision(obj: dict) -> bool:
     return bool(obj['visual'] and (obj['mixed'] or obj['draw'] or obj['bad'] or not obj['native'].strip()))
 
 
+class SplitOutline(str):
+    """Regions can overlap or break formulas. Always require the original page."""
+
+
+def _read_regions(data, batch, guard):
+    from localvision import PROMPT_STRUCTURE
+    import structure
+
+    parts = []
+    with Image.open(io.BytesIO(data)) as image:
+        w, h = image.size
+        for top, bottom in ((0, h * 53 // 100), (h * 47 // 100, h)):
+            if guard:
+                guard()
+            crop = io.BytesIO()
+            image.crop((0, top, w, bottom)).save(crop, format='PNG')
+            part = batch.qwen(crop.getvalue(), {
+                'prompt': PROMPT_STRUCTURE + '这是局部截图。最多三级缩进，禁止推测截断内容。',
+                'limit': 4096,
+            }, guard=guard)
+            if not part:
+                return None
+            structure.parse(part)
+            parts.append(part)
+    result = SplitOutline('\n'.join(parts))
+    structure.parse(result)
+    return result
+
+
 def first_pass(path: Path, page_no: int, uid: str, batch: Batch, guard=None) -> str | None:
     import structure
 
     outline_path = store / f'{uid}.{batch.model}.outline'
     if outline_path.is_file():
         return outline_path.read_text('utf-8')
-    body = batch.qwen(display(path, page_no, 1800), 'structure', guard=guard)
+    split_path = outline_path.with_suffix('.regions')
+    if split_path.is_file():
+        return SplitOutline(split_path.read_text('utf8'))
+    data = display(path, page_no, 1800)
+    before = len(batch.errors)
+    body = batch.qwen(data, 'structure', guard=guard)
+    retry = False
     if body:
-        structure.parse(body)
+        try:
+            structure.parse(body)
+        except ValueError as exc:
+            if str(exc) != '结构层级异常':
+                raise
+            retry = True
+    elif len(batch.errors) > before and '长度上限' in batch.errors[-1]:
+        batch.failed.discard('qwen')
+        batch.errors.pop()
+        retry = True
+    if retry:
+        body = _read_regions(data, batch, guard)
+        outline_path = split_path
+    if body:
         if guard:
             guard()
         atomic(outline_path, body.encode('utf-8'))

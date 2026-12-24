@@ -59,6 +59,8 @@ def decide(conn, path, page_no: int, obj: dict, visual: dict | None, check: dict
     if obj.get('error') or (visual and visual['state'] == 'failed'):
         return _result('提取失败', 'image', obj.get('error') or visual.get('reason') or '视觉提取失败')
 
+    if visual and visual.get('reason', '').startswith('分区转录'):
+        return _result('分区转录', 'image', visual['reason'])
     if cue is None:
         cue = page_cues(path, page_no)
     flags = set(cue.get('flags', ()))
