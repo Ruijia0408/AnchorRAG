@@ -18,7 +18,7 @@ def main() -> None:
     )
     parser.add_argument(
         '--install',
-        choices=('dsh', 'antigravity', 'claude', 'cursor'),
+        choices=('dsh', 'antigravity', 'claude', 'cursor', 'codex', 'vscode'),
         help='Idempotently write AnchorRAG config into the target AI tool (with .bak backup).',
     )
     parser.add_argument('--install-dsh', action='store_true', help='Alias for --install dsh')
@@ -37,7 +37,7 @@ def main() -> None:
     if install_target == 'dsh':
         installed = mc.install_dsh(ROOT, profile=args.profile)
         print(f'[OK]  Installed DeepSeek Harness      : {installed}')
-    elif install_target in ('antigravity', 'claude', 'cursor'):
+    elif install_target in ('antigravity', 'claude', 'cursor', 'codex', 'vscode'):
         installed = mc.install_json_client(install_target, ROOT)
         print(f'[OK]  Installed {install_target:<22}: {installed}')
 

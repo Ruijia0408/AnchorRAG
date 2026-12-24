@@ -10,7 +10,7 @@ from collections import Counter
 from math import ceil
 from pathlib import Path
 
-from dbcore import ROOT, table_exists
+from dbcore import DATA as ROOT, table_exists
 
 here = ROOT
 

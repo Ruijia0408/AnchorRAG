@@ -21,12 +21,14 @@ import urllib.request
 import webbrowser
 
 import updater
+import components
 from dbcore import write_json
 
 if __name__ == '__main__' and (Path(__file__).resolve().parent / 'Background/update-pending.json').exists():
     import msvcrt
     root = Path(__file__).resolve().parent
-    with (root / 'Background/sync.lock').open('a+b') as recovery_lock:
+    from dbcore import BACKGROUND
+    with (BACKGROUND / 'sync.lock').open('a+b') as recovery_lock:
         recovery_lock.seek(0)
         msvcrt.locking(recovery_lock.fileno(), msvcrt.LK_LOCK, 1)
         updater.recover(root)
@@ -34,7 +36,7 @@ if __name__ == '__main__' and (Path(__file__).resolve().parent / 'Background/upd
 
 import psutil
 
-from dbcore import APP_VERSION, BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, atomic_write, open_db, read_json, table_exists
+from dbcore import APP_VERSION, BACKGROUND, DB_PATH, DOCS, REPORTS, ROOT, DATA, MODELS, atomic_write, open_db, read_json, table_exists
 import catalog
 import idle_index as bg
 import localvision
@@ -97,43 +99,29 @@ MODEL_CATALOG = [
     {
         'id': 'bge', 'name': 'BGE-M3 语义检索模型', 'tier': '必选', 'size_mb': 560,
         'desc': '本地语义向量检索核心，CPU 即可运行',
-        'files': [
-            ('models/bge.onnx', 'onnx-community/bge-m3-ONNX', 'onnx/model.onnx'),
-            ('models/bge.json', 'BAAI/bge-m3', 'tokenizer.json'),
-        ],
     },
     {
         'id': 'rank', 'name': 'BGE-reranker-v2-m3 重排模型', 'tier': '必选', 'size_mb': 560,
         'desc': '检索结果精准重排，大幅提升命中率',
-        'files': [
-            ('models/rank.onnx', 'onnx-community/bge-reranker-v2-m3-ONNX', 'onnx/model.onnx'),
-            ('models/rank.json', 'BAAI/bge-reranker-v2-m3', 'tokenizer.json'),
-        ],
     },
     {
         'id': 'qwen9b', 'name': 'Qwen3.5-9B 视觉模型 (Q4_K_M)', 'tier': '推荐 · 10 GB+ 显存', 'size_mb': 6300,
         'desc': '高精度公式、图表与扫描件转录，12 GB 显存主力',
-        'files': [
-            ('models/Qwen3.5-9B/Qwen3.5-9B-Q4_K_M.gguf', 'unsloth/Qwen3.5-9B-GGUF', 'Qwen3.5-9B-Q4_K_M.gguf'),
-            ('models/Qwen3.5-9B/mmproj-F16.gguf', 'unsloth/Qwen3.5-9B-GGUF', 'mmproj-F16.gguf'),
-        ],
     },
     {
         'id': 'qwen4b', 'name': 'Qwen3.5-4B 视觉模型 (Q5_K_M)', 'tier': '轻量 · 6–8 GB 显存', 'size_mb': 3400,
         'desc': '轻量级视觉结构提取，适合 6–8 GB 独显笔记本',
-        'files': [
-            ('models/Qwen3.5-4B/Qwen3.5-4B-Q5_K_M.gguf', 'unsloth/Qwen3.5-4B-GGUF', 'Qwen3.5-4B-Q5_K_M.gguf'),
-            ('models/Qwen3.5-4B/mmproj-F16.gguf', 'unsloth/Qwen3.5-4B-GGUF', 'mmproj-F16.gguf'),
-        ],
     },
     {
         'id': 'vad', 'name': 'Silero VAD 语音检测（可选）', 'tier': '可选 · 音视频', 'size_mb': 2,
         'desc': '本地录音与网课视频语音切分',
-        'files': [
-            ('models/silero-vad/silero_vad.onnx', 'snakers4/silero-vad', 'src/silero_vad/data/silero_vad.onnx'),
-        ],
     },
+    dict(id='llama', name='llama.cpp Vulkan', tier='视觉引擎', desc='选择视觉模型时自动补齐'),
+    dict(id='asr', name='Qwen3-ASR 0.6B INT8', tier='可选', desc='本地语音转写，自动补齐 VAD 和 FFmpeg'),
+    dict(id='ffmpeg', name='FFmpeg + FFprobe', tier='媒体工具', desc='音视频解码与探测'),
 ]
+for item in MODEL_CATALOG:
+    item['size_mb'] = round(sum(f[1] for f in components.FILES[item['id']]) / 2**20, 1)
 _MODEL_BY_ID = {it['id']: it for it in MODEL_CATALOG}
 
 
@@ -146,7 +134,7 @@ def rawjson(p: Path, default=None):
 
 
 def rows(file: str, sql: str, args=()) -> list[dict]:
-    p = BASE / file
+    p = DATA / file
     if not p.exists():
         return []
     with open_db(p, readonly=True, timeout=4.0, row_factory=sqlite3.Row) as c:
@@ -159,7 +147,7 @@ def rows(file: str, sql: str, args=()) -> list[dict]:
 
 
 def count(file: str, table: str) -> int:
-    p = BASE / file
+    p = DATA / file
     if not p.exists():
         return 0
     with open_db(p, readonly=True, timeout=4.0) as c:
@@ -305,11 +293,7 @@ def sync_moved() -> None:
 
 
 def _item_installed(item: dict) -> bool:
-    if item['id'] == 'qwen4b' and localvision.has_4b():
-        return True
-    if item['id'] == 'qwen9b' and localvision.available():
-        return True
-    return all((BASE / rel).is_file() and (BASE / rel).stat().st_size > 0 for rel, _, _ in item['files'])
+    return components.installed(item['id'])
 
 
 def _rec_vision_id(prof: dict) -> str:
@@ -319,12 +303,7 @@ def _rec_vision_id(prof: dict) -> str:
 def need_model_setup(prof: dict | None = None) -> bool:
     if (BACKGROUND / 'setup-dismissed.txt').is_file():
         return False
-    prof = prof or localvision.hardware_profile()
-    rec_v = _rec_vision_id(prof)
-    for it in MODEL_CATALOG:
-        if (it['id'] in ('bge', 'rank') or it['id'] == rec_v) and not _item_installed(it):
-            return True
-    return False
+    return not count('knowledge.sqlite', 'origin') or not all(components.installed(k) for k in ('bge','rank'))
 
 
 def dl_snapshot() -> dict:
@@ -344,93 +323,62 @@ def model_catalog() -> dict:
         }
         for it in MODEL_CATALOG
     ]
-    return {'profile': prof, 'items': items, 'download': dl_snapshot(), 'need_setup': need_model_setup(prof)}
+    return {'profile': prof, 'items': items, 'data': str(DATA), 'models': str(MODELS),
+            'existing': bool(count('knowledge.sqlite', 'origin')), 'free': shutil.disk_usage(next(p for p in (MODELS, *MODELS.parents) if p.exists())).free, 'download': dl_snapshot(), 'need_setup': need_model_setup(prof)}
 
 
-def _dl_worker(ids: list[str], mirror: bool) -> None:
-    host = 'https://hf-mirror.com' if mirror else 'https://huggingface.co'
-    tasks = []
-    for mid in ids:
-        it = _MODEL_BY_ID.get(mid)
-        if not it or _item_installed(it):
-            continue
-        for rel, repo, fname in it['files']:
-            dest = BASE / rel
-            if dest.is_file() and dest.stat().st_size > 0:
-                continue
-            tasks.append((it['name'], dest, f'{host}/{repo}/resolve/main/{fname}'))
-    if not tasks:
+def _dl_worker(ids, mirror):
+    import components
+    import setup_probe
+
+    sizes = {f[0]: f[1] for k in ids for f in components.FILES[k]}
+    counts = dict.fromkeys(sizes, 0)
+    started = time.monotonic()
+    transferred = 0
+
+    def report(spec, count, delta):
+        nonlocal transferred
+        transferred += delta
+        counts[spec[0]] = count
         with DL_LOCK:
-            dl_state.update(running=False, stage='done', percent=100.0, current='', speed=0, error='')
-        return
+            dl_state.update(current=spec[0], total=spec[1], downloaded=count,
+                            speed=int(transferred / max(.1, time.monotonic()-started)),
+                            percent=min(99.9, round(100*sum(counts.values())/sum(sizes.values()), 1)))
 
-    with DL_LOCK:
-        dl_state.update(running=True, stage='running', done_count=0, total_count=len(tasks), percent=0.0, downloaded=0, total=0, speed=0, error='', ids=list(ids))
     try:
-        for idx, (label, dest, url) in enumerate(tasks):
-            if dl_cancel.is_set():
-                with DL_LOCK:
-                    dl_state.update(running=False, stage='cancelled', speed=0, current='')
-                return
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            part = dest.with_suffix(dest.suffix + '.part')
-            offset = part.stat().st_size if part.is_file() else 0
-            headers = {'User-Agent': 'AnchorRAG/1.0'}
-            if offset > 0:
-                headers['Range'] = f'bytes={offset}-'
-            req = urllib.request.Request(url, headers=headers)
+        for k in ids:
+            components.prepare(k, mirror, dl_cancel, report)
+        message = '所选组件已就绪'
+        if all(components.installed(k) for k in ('bge', 'rank')) and set(ids) & {'bge', 'rank'}:
             with DL_LOCK:
-                dl_state.update(current=f'{label} · {dest.name}', done_count=idx)
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                status = getattr(resp, 'status', 200)
-                if status == 200:
-                    offset = 0
-                cl = int(resp.headers.get('Content-Length') or 0)
-                total_bytes = (offset + cl) if cl else 0
-                mode = 'ab' if (offset > 0 and status == 206) else 'wb'
-                got = offset
-                t0 = time.monotonic()
-                b0 = got
-                with part.open(mode) as fh:
-                    while True:
-                        if dl_cancel.is_set():
-                            with DL_LOCK:
-                                dl_state.update(running=False, stage='cancelled', speed=0, current='')
-                            return
-                        chunk = resp.read(262144)
-                        if not chunk:
-                            break
-                        fh.write(chunk)
-                        got += len(chunk)
-                        now = time.monotonic()
-                        if now - t0 >= 0.4:
-                            spd = int((got - b0) / max(0.05, now - t0))
-                            file_pct = (got / total_bytes) if total_bytes else 0.0
-                            overall = round(((idx + file_pct) / len(tasks)) * 100, 1)
-                            with DL_LOCK:
-                                dl_state.update(downloaded=got, total=total_bytes, speed=spd, percent=min(99.9, overall))
-                            t0, b0 = now, got
-            os.replace(part, dest)
-            with DL_LOCK:
-                dl_state.update(done_count=idx + 1, percent=round(((idx + 1) / len(tasks)) * 100, 1))
+                dl_state.update(current='正在验证示例文档索引与检索', speed=0)
+            message = setup_probe.check(MODELS)
+            atomic_write(BACKGROUND / 'setup-dismissed.txt', b'1')
         with DL_LOCK:
-            dl_state.update(running=False, stage='done', percent=100.0, current='', speed=0, error='')
+            dl_state.update(running=False, stage='done', percent=100, speed=0, message=message)
+    except InterruptedError:
+        with DL_LOCK:
+            dl_state.update(running=False, stage='cancelled', speed=0)
     except Exception as exc:
         with DL_LOCK:
-            dl_state.update(running=False, stage='error', speed=0, error=str(exc)[:220])
+            dl_state.update(running=False, stage='error', speed=0, error=str(exc)[:450])
 
 
-def start_download(ids, mirror: bool = True) -> dict:
+def start_download(ids, mirror=True):
+    clean = list(dict.fromkeys(k for k in (ids or []) if k in _MODEL_BY_ID))
+    if not clean:
+        raise ValueError('请先选择组件')
+    for dep in (['llama'] if set(clean) & {'qwen4b','qwen9b'} else []) + (['vad','ffmpeg'] if 'asr' in clean else []):
+        if dep not in clean and not components.installed(dep):
+            clean.insert(0, dep)
     with DL_LOCK:
         if dl_state['running']:
             return dict(dl_state)
-    clean_ids = [str(x) for x in (ids or []) if x in _MODEL_BY_ID]
-    if not clean_ids:
-        raise ValueError('请至少选择一个待下载模型')
-    dl_cancel.clear()
-    threading.Thread(target=_dl_worker, args=(clean_ids, bool(mirror)), daemon=True).start()
-    time.sleep(0.05)
-    return dl_snapshot()
+        dl_cancel.clear()
+        dl_state.update(running=True, stage='running', current='准备校验', percent=0, speed=0,
+                        downloaded=0, total=0, error='', message='', ids=clean)
+        threading.Thread(target=_dl_worker, args=(clean, bool(mirror)), daemon=True).start()
+        return dict(dl_state)
 
 
 def cancel_download() -> dict:
@@ -493,16 +441,16 @@ def _backup(restore_id=None, weekly=False):
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
                 raise ValueError('另一管理中心正在备份') from exc
-            if weekly and not maintenance.backup_status(BASE)['due']:
+            if weekly and not maintenance.backup_status(DATA)['due']:
                 return
-            return maintenance.snapshot(BASE, restore_id, weekly)
+            return maintenance.snapshot(DATA, restore_id, weekly)
     finally:
         BACKUP_JOB.release()
 
 
 def weekly_backup():
     try:
-        plan = maintenance.backup_status(BASE)
+        plan = maintenance.backup_status(DATA)
         if plan['weekly'] and plan['full']:
             bg.write('backup-result.json', {'error': '每周备份已满 3 份，请移走旧备份'})
         elif plan['due'] and DB_PATH.is_file():
@@ -518,9 +466,9 @@ def maintenance_action(action, d):
             visual = visual_stats()
         except sqlite3.Error:
             visual = {}
-        report = maintenance.diagnostics(BASE, machine()['models'], visual)
+        report = maintenance.diagnostics(DATA, machine()['models'], visual)
         if action == 'exportDiagnostics':
-            return {'file': maintenance.export(BASE, report)}
+            return {'file': maintenance.export(DATA, report)}
         return report
     if action == 'backupMode':
         if type(d.get('weekly')) is not bool:
@@ -534,7 +482,7 @@ def maintenance_action(action, d):
         if not d.get('id'):
             raise ValueError('请选择已有备份')
         return {'folder': _backup(d['id'])}
-    return dict(maintenance.backup_status(BASE), running=BACKUP_JOB.locked(),
+    return dict(maintenance.backup_status(DATA), running=BACKUP_JOB.locked(),
                 error=bg.get('backup-result.json').get('error', ''))
 
 
@@ -660,26 +608,23 @@ def overview() -> dict:
         'experience': count('Experience/records.sqlite', 'records'),
         'jobs': jobs(),
         'chunks': count('knowledge.sqlite', 'origin') + count('knowledge.sqlite', 'branch'),
-        'root': str(BASE),
+        'root': str(DATA),
     }
 
 
 def machine() -> dict:
-    asr_dirs = sorted((BASE / 'models').glob('sherpa-onnx-qwen3-asr-*')) if (BASE / 'models').is_dir() else []
-    asr_dir = asr_dirs[0] if asr_dirs else (BASE / 'models/sherpa-onnx-qwen3-asr-0.6B-int8')
     specs = [
-        ('Qwen3-ASR', '音视频转写 · INT8（可选）', 'CPU', ['asr_worker.py'] + [
-            asr_dir / x for x in ('conv_frontend.onnx', 'encoder.int8.onnx', 'decoder.int8.onnx', 'tokenizer/vocab.json')
-        ]),
-        ('BGE-M3', '语义向量', 'CPU', ['models/bge.onnx', 'models/bge.json']),
-        ('BGE-reranker-v2-m3', '相关性重排', 'CPU', ['models/rank.onnx', 'models/rank.json']),
-        ('Qwen3.5-4B', '视觉结构提取 · Q5_K_M（可选）', 'GPU', ['engine/llama-server.exe', localvision.base / 'Qwen3.5-4B-Q5_K_M.gguf', localvision.base / 'mmproj-F16.gguf']),
-        ('Qwen3.5-9B', '整页结构与复查 · Q4_K_M', 'GPU', ['engine/llama-server.exe', localvision.big / 'Qwen3.5-9B-Q4_K_M.gguf', localvision.big / 'mmproj-F16.gguf']),
+        ('asr', 'Qwen3-ASR', '音视频转写 · INT8（可选）'),
+        ('bge', 'BGE-M3', '语义向量'),
+        ('rank', 'BGE-reranker-v2-m3', '相关性重排'),
+        ('qwen4b', 'Qwen3.5-4B', '视觉结构提取 · Q5_K_M（可选）'),
+        ('qwen9b', 'Qwen3.5-9B', '整页结构与复查 · Q4_K_M'),
     ]
-    result = [
-        {'name': name, 'desc': desc, 'device': dev, 'ok': all((BASE / p).is_file() and (BASE / p).stat().st_size > 0 for p in paths)}
-        for name, desc, dev, paths in specs
-    ]
+    result = []
+    for key, name, desc in specs:
+        vision = key.startswith('qwen')
+        ok = components.installed(key) and (not vision or localvision.has_engine())
+        result.append(dict(name=name, desc=desc, device='GPU' if vision else 'CPU', ok=ok))
     gpu = None
     try:
         smi = Path(os.environ['SystemRoot']) / 'System32/nvidia-smi.exe'
@@ -691,7 +636,7 @@ def machine() -> dict:
     except Exception:
         pass
     ram = psutil.virtual_memory()
-    disk = psutil.disk_usage(str(BASE))
+    disk = psutil.disk_usage(str(DATA))
     return {
         'models': result, 'profile': localvision.hardware_profile(),
         'model_pref': localvision.configured_model(), 'model_active': localvision.default_model(),
@@ -795,7 +740,7 @@ def index_run(retry=False) -> None:
 def stamp() -> list[str]:
     sig = [
         str(p.stat().st_mtime_ns) if p.exists() else ''
-        for p in (DB_PATH, BASE / 'knowledge.sqlite-wal', DOC / catalog.INBOX, DOC)
+        for p in (DB_PATH, DATA / 'knowledge.sqlite-wal', DOC / catalog.INBOX, DOC)
     ]
     if DOC.is_dir():
         dirs = sorted((str(d.relative_to(DOC)), d.stat().st_mtime_ns) for d in DOC.rglob('*') if d.is_dir() and not d.name.startswith('.'))
@@ -1182,6 +1127,9 @@ def dispatch(action: str, d: dict):
         return {}
     if action == 'model':
         return _handle_model(d)
+    if action == 'setupProbe':
+        import setup_probe
+        return {'message': setup_probe.check(MODELS)}
     if action == 'modelCatalog':
         return model_catalog()
     if action == 'startDownload':
@@ -1219,7 +1167,7 @@ def dispatch(action: str, d: dict):
     if action == 'index':
         return _handle_index(d)
     if action == 'folder':
-        destination = {'documents': DOC, 'reports': REPORTS, 'base': BASE,
+        destination = {'documents': DOC, 'reports': REPORTS, 'base': DATA,
                        'backups': BACKGROUND / 'backups'}[d['folder']]
         destination.mkdir(parents=True, exist_ok=True)
         os.startfile(str(destination))

@@ -11,9 +11,9 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 
-from dbcore import ROOT, table_exists
+from dbcore import MODELS, table_exists
 
-VAD = ROOT / 'models/silero-vad/silero_vad.onnx'
+VAD = MODELS / 'silero-vad/silero_vad.onnx'
 SHA = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
 
 _RE_PHRASE_PUNCT = re.compile(r'[，。；！？,!?;]|\.(?:\s|$)')

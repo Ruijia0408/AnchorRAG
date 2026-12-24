@@ -3,14 +3,14 @@ import sys,json,struct,re
 from pathlib import Path
 import numpy as np
 import sherpa_onnx
-root=Path(__file__).resolve().parent
+from dbcore import DATA as root, MODELS
 cfg_path=root/'Background/asr.json'
 cfg=json.loads(cfg_path.read_bytes()) if cfg_path.is_file() else {'model':'0.6B','threads':4}
 rec=None
 def decode(x):
     global rec
     if rec is None:
-        p=next((root/'models').glob('sherpa-onnx-qwen3-asr-'+cfg['model']+'-int8*'))
+        p=next(MODELS.glob('sherpa-onnx-qwen3-asr-'+cfg['model']+'-int8*'))
         rec=sherpa_onnx.OfflineRecognizer.from_qwen3_asr(conv_frontend=str(p/'conv_frontend.onnx'),encoder=str(p/'encoder.int8.onnx'),decoder=str(p/'decoder.int8.onnx'),tokenizer=str(p/'tokenizer'),num_threads=cfg['threads'],provider='cpu',max_total_len=512,max_new_tokens=220)
     stream=rec.create_stream()
     stream.accept_waveform(16000,x)

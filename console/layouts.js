@@ -254,7 +254,7 @@
   window.syncDlBar = function () {
     const slot = $('#wbDlSlot');
     if (!slot) return;
-    const dl = window.D?.download;
+    const dl = D?.download;
     if (dl && dl.running) {
       const spd = dl.speed ? bytes(dl.speed) + '/s' : '下载中';
       slot.innerHTML = `<button type="button" class="wbMiniProg wbDlBar" data-do="modelWizard" title="点击查看模型下载详情"><div class="between"><span>模型下载 · ${esc(spd)}</span><b>${dl.percent || 0}%</b></div><span class="track"><i style="width:${dl.percent || 0}%"></i></span></button>`;

@@ -24,7 +24,7 @@ class TestRepositoryIntegrity(unittest.TestCase):
         for path in ROOT.rglob('*'):
             if not path.is_file() or path.suffix not in ('.py', '.js', '.css', '.html', '.md', '.bat', '.ps1', '.json'):
                 continue
-            if any(part in ('.git', '__pycache__', 'tests', 'node_modules', '.venv') for part in path.relative_to(ROOT).parts):
+            if any(part in ('.git', '__pycache__', 'tests', 'node_modules', '.venv', 'Background', 'dist', 'runtime') for part in path.relative_to(ROOT).parts):
                 continue
             text = path.read_text(encoding='utf-8', errors='ignore')
             for needle in forbidden:

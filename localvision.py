@@ -13,9 +13,10 @@ import time
 from pathlib import Path
 
 from source import cache, root
+from dbcore import MODELS
 
-base = Path(os.environ.get('LOCALRAG_4B_DIR') or str(root / 'models/Qwen3.5-4B'))
-big = Path(os.environ.get('LOCALRAG_9B_DIR') or str(root / 'models/Qwen3.5-9B'))
+base = Path(os.environ.get('LOCALRAG_4B_DIR') or str(MODELS / 'Qwen3.5-4B'))
+big = Path(os.environ.get('LOCALRAG_9B_DIR') or str(MODELS / 'Qwen3.5-9B'))
 
 _HW_LOCK = threading.Lock()
 _HW_CACHE: dict = {'ts': 0.0, 'gpu': ('', 0, 0)}
@@ -39,7 +40,7 @@ PROMPT_AUDIT = (
 
 
 def _resolve_4b_dir() -> Path:
-    alt = root / 'models/Qwen3.5-4B'
+    alt = MODELS / 'Qwen3.5-4B'
     return base if (base / 'Qwen3.5-4B-Q5_K_M.gguf').is_file() else alt
 
 

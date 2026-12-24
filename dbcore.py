@@ -13,13 +13,28 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 APP_VERSION = (ROOT / 'VERSION').read_text('utf-8').strip() if (ROOT / 'VERSION').is_file() else '1.0.0'
-DOCS = ROOT / 'Documents'
-CACHE = ROOT / 'Archive'
-REPORTS = ROOT / 'Reports'
-BACKGROUND = ROOT / 'Background'
-DB_PATH = ROOT / 'knowledge.sqlite'
+def location(key, filename, default):
+    cfg = ROOT / filename
+    value = os.environ.get(key) or (cfg.read_text('utf-8-sig').strip() if cfg.is_file() else '')
+    if not value:
+        return default
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f'{filename} 需要绝对路径')
+    return path.resolve()
 
-CACHE.mkdir(exist_ok=True)
+
+DATA = location('ANCHORRAG_DATA', 'data-root.txt', ROOT)
+MODELS = location('ANCHORRAG_MODELS', 'model-root.txt', DATA / 'models')
+ENGINE = DATA / 'engine'
+DOCS = DATA / 'Documents'
+CACHE = DATA / 'Archive'
+REPORTS = DATA / 'Reports'
+BACKGROUND = DATA / 'Background'
+DB_PATH = DATA / 'knowledge.sqlite'
+
+CACHE.mkdir(parents=True, exist_ok=True)
+DOCS.mkdir(exist_ok=True)
 BACKGROUND.mkdir(exist_ok=True)
 
 _RE_WS = re.compile(r'\s+')

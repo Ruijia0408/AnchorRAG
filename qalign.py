@@ -8,9 +8,9 @@ import re
 
 import numpy as np
 
-from dbcore import ROOT
+from dbcore import MODELS
 
-DIR = ROOT / 'models/Qwen3-ForcedAligner-0.6B-INT8'
+DIR = MODELS / 'Qwen3-ForcedAligner-0.6B-INT8'
 GRAPH = DIR / 'forced_aligner.onnx'
 DATA = DIR / 'forced_aligner.onnx.data'
 VERSION = 'fa80-1'

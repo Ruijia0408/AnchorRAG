@@ -14,7 +14,8 @@ FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,aac,ogg,asf,mp
 
 @functools.cache
 def exe(name: str) -> str:
-    local = Path(__file__).resolve().parent / 'engine' / f'{name}.exe'
+    from dbcore import ENGINE
+    local = ENGINE / f'{name}.exe'
     found = str(local) if local.is_file() else (shutil.which(name) or str(Path('C:/msys64/ucrt64/bin') / f'{name}.exe'))
     if not Path(found).is_file():
         raise ValueError(f'缺少 {name}（请安装 FFmpeg 或将 {name}.exe 放入 engine/ 目录）')

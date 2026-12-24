@@ -12,7 +12,7 @@ import uuid
 import numpy as np
 import win32crypt
 
-from dbcore import ROOT
+from dbcore import DATA as ROOT
 
 KINDS = {
     'memory': ('Memory', ['学习情况', '个人偏好', '长期目标', '技术环境', '其他']),

@@ -8,7 +8,7 @@ import time
 import zlib
 from pathlib import Path
 
-from dbcore import DB_PATH, ROOT, open_db, table_exists
+from dbcore import DB_PATH, DATA as ROOT, open_db, table_exists
 import source
 
 DB = DB_PATH

@@ -61,7 +61,7 @@ if ($LASTEXITCODE -ne 0) { throw '生成 MCP 配置失败' }
 & $venvPy (Join-Path $Root 'scripts\check_env.py')
 if ($LASTEXITCODE -eq 2) {
     Write-Warning '程序已安装，检索模型尚未就绪。请双击 start_console.bat 打开管理中心，完成模型下载。'
-    exit 2
+    exit 0
 }
 if ($LASTEXITCODE -ne 0) { throw '环境检查失败，请按上方提示修复后重试' }
 
@@ -70,4 +70,4 @@ Write-Host '初始化完成！' -ForegroundColor Green
 Write-Host '- 启动管理中心：双击 start_console.bat'
 Write-Host '- 接入 AI 工具：在管理中心点「接入 AI 工具」一键接入 DeepSeek Harness / Antigravity / Claude Desktop / Cursor，或运行：'
 Write-Host '    .venv\Scripts\python.exe scripts\generate_mcp_config.py --install dsh'
-Write-Host '    (支持 dsh / antigravity / claude / cursor)'
+Write-Host '    (支持 dsh / antigravity / claude / cursor / codex / vscode)'

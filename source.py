@@ -14,7 +14,7 @@ from pathlib import Path
 import pymupdf as fitz
 from PIL import Image, ImageOps
 
-from dbcore import CACHE, DOCS, ROOT, atomic_write
+from dbcore import CACHE, DOCS, DATA as ROOT, atomic_write
 
 root = ROOT
 docs = DOCS

@@ -12,7 +12,7 @@ import sys
 import threading
 from pathlib import Path
 
-from dbcore import ROOT
+from dbcore import ROOT, DATA
 import audio_local
 import media_v1 as media
 
@@ -157,7 +157,7 @@ class Worker:
 
     def ask(self, raw: bytes):
         if not self.proc:
-            legacy = BASE / 'V1/asr/Scripts/python.exe'
+            legacy = DATA / 'V1/asr/Scripts/python.exe'
             py = os.environ.get('LOCALRAG_ASR_PYTHON') or (str(legacy) if legacy.exists() else sys.executable)
             self.proc = sp.Popen(
                 [py, '-X', 'utf8', str(BASE / 'asr_worker.py')],
@@ -203,7 +203,7 @@ def process(c, worker: Worker, item, gate) -> str:
         raise InterruptedError('音视频已变化')
     info = json.loads(body)
     duration = round((info['seconds'] or 0) * 1000)
-    cfg_file = BASE / 'Background/asr.json'
+    cfg_file = DATA / 'Background/asr.json'
     cfg = cfg_file.read_bytes() if cfg_file.is_file() else b'{"model":"0.6B","threads":4}'
     job_key = [VERSION, h, hashlib.sha256(cfg).hexdigest(), [(s.suffix.lower(), catalog.key(s)) for s in sidecars(p)]]
     job = hashlib.sha256(json.dumps(job_key).encode()).hexdigest()

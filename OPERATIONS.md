@@ -1,6 +1,10 @@
-# AnchorRAG 1.0.7 运行维护
+# AnchorRAG 1.1.0 运行维护
 
-在项目根目录用 PowerShell 执行下列命令。新安装使用 .venv，旧安装可将命令中的 .venv 换为 runtime。使用 Python 3.12 及以上版本。运行 setup.ps1 安装依赖。模型默认放在项目 models 下。迁移到另一台机器时请重建虚拟环境。
+在程序目录用 PowerShell 执行命令。下文默认源码安装；安装版和便携版将 `.venv\Scripts\python.exe` 换为 `runtime\python.exe`，旧版可能是 `runtime\Scripts\python.exe`。执行 `runtime\python.exe -X utf8 scripts\check_env.py` 检查依赖和模型哈希。数据路径与旧库迁移见 [README](README.md)。备份命令的源路径应指向实际资料根目录。
+
+## 构建 Windows x64
+
+使用完整的 Python 3.13 x64（包含 Tcl/Tk）、Git 和 Inno Setup（本机验证 7.1.1），在已跟踪所有程序文件的工作树运行 `py -3.13 installer/build.py --iscc "编译器路径\ISCC.exe"`。可追加 `--offline-models "模型目录"` 生成基础检索离线包。依赖版本和 SHA-256 在 installer/windows.lock，输出到 dist。只打包 Git 跟踪的程序和静态资源，个人数据不作为构建输入。标签构建只上传 Actions 产物。程序 MIT 许可不替代各模型及第三方依赖的许可。
 
 ## 检索和复核
 

@@ -769,7 +769,7 @@ async function extras() {
     ['4B', `Qwen3.5-4B · 6–8 GB 显存${p.has_4b ? '' : '（未下载）'}`],
     ['off', '关闭本地视觉（核显/无独显 · 本地检索+云端看图）'],
   ];
-  mainTarget().insertAdjacentHTML('beforeend', `<div class="grid gap"><section class="panel"><div class="between"><h2>模型与设备</h2>${btn('modelWizard', '模型管理与下载', 'download', 'light')}</div>
+  mainTarget().insertAdjacentHTML('beforeend', `<div class="grid gap"><section class="panel"><div class="between"><h2>模型与设备</h2>${btn('welcome', '安装向导')}${btn('modelWizard', '模型管理与下载', 'download', 'light')}</div>
   <p class="sub gap">CPU ${x.cpu}%　内存 ${x.ram}%　磁盘可用 ${bytes(x.free)}</p>
   <p class="sub">${esc(x.gpu?.name || '未检测到独立显卡')}　${x.gpu ? `${x.gpu.used} / ${x.gpu.total} MB` : ''}</p>
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
@@ -946,13 +946,13 @@ async function openMcpSetupModal(tab = 'dsh') {
     ['dsh', 'DeepSeek Harness（推荐）'],
     ['antigravity', 'Antigravity'],
     ['claude', 'Claude Desktop'],
-    ['cursor', 'Cursor'],
+    ['cursor', 'Cursor'], ['codex','Codex'], ['vscode','VS Code'], ['generic','Cherry Studio / 其他'],
   ];
   const labelMap = {
     dsh: 'DeepSeek Harness',
     antigravity: 'Antigravity',
     claude: 'Claude Desktop',
-    cursor: 'Cursor',
+    cursor: 'Cursor', codex: 'Codex', vscode: 'VS Code', generic: '通用 JSON',
   };
 
   const renderTab = active => {
@@ -974,16 +974,19 @@ async function openMcpSetupModal(tab = 'dsh') {
       </div>
       <label>配置预览（<code>cordis.patch.yml</code>）</label>
       <pre class="promptPreview">${esc(cfg.dsh_yaml)}</pre>`;
+    } else if (active === 'generic') {
+      body = `<p>在客户端的 MCP 设置中导入 JSON，或创建 stdio 服务并填写 command 和 args。</p><pre class="promptPreview">${esc(copyText)}</pre>`;
     } else {
       const info = (cfg.clients || {})[active] || { path: '', exists: false, installed: false };
       const name = labelMap[active];
+      copyText = info.preview || cfg.generic_json;
       body = `<div class="hwBanner">
         <div class="between"><b>${esc(name)}</b>${chip(info.installed ? '已接入' : info.exists ? '已检测到配置文件' : '将自动创建配置文件', info.installed ? '' : 'neutral')}</div>
         <small class="sub">配置文件：${esc(info.path)}</small>
       </div>
       <div class="line gap">${btn('installClientBtn', '一键接入 ' + name, 'plug-zap', 'green')}</div>
       <p class="sub gap">点击一键接入会自动安全合并进上方配置文件（自动备份 <code>.bak</code>，不覆盖其他已接入的工具），也可手动复制下方配置：</p>
-      <pre class="promptPreview gap">${esc(cfg.generic_json)}</pre>`;
+      <pre class="promptPreview gap">${esc(copyText)}</pre>`;
     }
 
     modal(
@@ -1124,6 +1127,30 @@ function openFetchModal() {
   api('fetchStatus').then(st => { if (st.running) { pollFetch(); fetchTimer = setInterval(pollFetch, 800); } }).catch(() => {});
 }
 
+async function welcome() {
+  const c = await api('modelCatalog');
+  modal('欢迎使用 AnchorRAG · 1 / 3', `
+    <div class="hwBanner"><b>${c.existing ? '发现已有索引，可继续使用' : '先用 CPU 建立本地检索'}</b>
+    <p class="sub">基础模型约 1.09 GiB。视觉和转写可按需添加，无需先接入 AI 客户端。</p></div>
+    <label>资料根目录</label><p>${esc(c.data)}</p>
+    <label>模型目录 · 可用 ${bytes(c.free)}</label><p>${esc(c.models)}</p>
+    <p class="sub">需要改位置？安装版重新运行安装器，便携版按 README 设置路径后重新启动。</p>`,
+    btn('skipWelcome','稍后设置') + btn('chooseComponents','选择组件','download','green'));
+  dlg.task = {
+    skipWelcome: async () => { await api('dismissSetup'); dlg.close(); },
+    chooseComponents: () => openModelWizard(true),
+  };
+}
+
+async function verifySetup() {
+  const rev = modal('验证本地检索 · 3 / 3', '<p id="probeResult">正在临时库中索引两份示例，验证向量和重排…</p>',
+    btn('modelWizard','返回组件') + btn('diagnose','诊断') + btn('mcpSetup','接入 AI 工具','plug-zap','green'));
+  const result = await api('setupProbe');
+  if (modalRev !== rev) return;
+  $('#probeResult').textContent = '检索通过 · ' + result.message + '。现在可以导入自己的资料。';
+  await api('dismissSetup');
+}
+
 async function openModelWizard(isFirstRun = false) {
   clearInterval(dlTimer);
   const data = await api('modelCatalog');
@@ -1132,24 +1159,25 @@ async function openModelWizard(isFirstRun = false) {
   const recLabel = { '9B': 'Qwen3.5-9B（10 GB+ 显存推荐）', '4B': 'Qwen3.5-4B（6–8 GB 显存推荐）', off: '仅本地检索 + 云端看图（核显/无独显推荐）' }[p.recommended] || p.recommended;
   const gpuText = p.gpu_name ? `${p.gpu_name} · ${p.vram_gb} GB 显存` : '未检测到独立显卡';
   const rows = data.items.map(it => {
-    const checked = !it.installed && it.recommended ? 'checked' : '';
-    const dis = it.installed ? 'disabled' : '';
-    const badge = it.installed ? chip('已安装') : it.recommended ? chip('推荐') : chip(it.tier, 'neutral');
+    const checked = !it.installed && (dl.ids?.length && ['cancelled','error'].includes(dl.stage) ? dl.ids.includes(it.id) : it.required) ? 'checked' : '';
+    const dis = '';
+    const badge = it.installed ? chip('已检测到') : it.recommended ? chip('推荐') : chip(it.tier, 'neutral');
     const sz = it.size_mb >= 1024 ? (it.size_mb / 1024).toFixed(1) + ' GB' : it.size_mb + ' MB';
     return `<label class="modelRow ${it.installed ? 'done' : ''}"><input type="checkbox" class="dlPick" value="${esc(it.id)}" ${checked} ${dis}><div class="grow"><div class="between"><b>${esc(it.name)}</b>${badge}</div><small>${esc(it.desc)} · 约 ${sz}</small></div></label>`;
   }).join('');
-  const title = isFirstRun ? '欢迎使用 AnchorRAG · 模型准备' : '模型管理与下载';
+  const title = isFirstRun ? '选择组件 · 2 / 3' : '模型管理与下载';
   const footHtml = isFirstRun
-    ? `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('skipSetup', '稍后再说', '', 'white')}${btn('dlRunBtn', '开始后台下载', 'download', 'green')}</div>`
-    : `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('close', '放到后台', '', 'white')}${btn('dlRunBtn', '下载所选模型', 'download', 'green')}</div>`;
+    ? `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('skipSetup', '稍后再说', '', 'white')}${btn('dlRunBtn', '校验并补齐', 'download', 'green')}</div>`
+    : `<label class="dlMirror"><input id="dlMirror" type="checkbox" checked>国内镜像加速</label><div class="line">${btn('close', '放到后台', '', 'white')}${btn('dlRunBtn', '校验并补齐', 'download', 'green')}</div>`;
   const t = modal(title, `
     <div class="hwBanner">
       <div class="between"><b>本机硬件推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div>
       <small class="sub">${esc(gpuText)} · 内存 ${p.ram_gb || 0} GB — ${esc(p.reason || '')}</small>
     </div>
-    <div id="dlLive" class="gap"></div>
+    <div class="between gap"><small class="sub">模型盘可用 ${bytes(data.free)}</small>${btn('verifySetup','运行示例检索 →','','light')}</div>
+    <div id="dlLive"  class="gap"></div>
     <div class="modelList gap">${rows}</div>
-    <p class="sub gap">开始后可随时点击「放到后台」继续使用软件，下载将在后台安静完成并支持断点续传。</p>`, footHtml);
+    <p class="sub gap">勾选已有模型会校验并替换不匹配的文件，自定义模型请先备份。取消镜像勾选可仅用官方源。暂停后再次勾选即可续传。</p>`, footHtml);
 
   const renderDl = st => {
     D.download = st;
@@ -1159,16 +1187,16 @@ async function openModelWizard(isFirstRun = false) {
     if (st.running) {
       const spd = st.speed ? bytes(st.speed) + '/s' : '连接中…';
       const prog = st.total ? `${bytes(st.downloaded)} / ${bytes(st.total)}` : `${st.done_count}/${st.total_count} 文件`;
-      box.innerHTML = `<div class="progHead"><div class="between"><span>正在下载：${esc(st.current || '准备中…')}</span><b>${st.percent || 0}%</b></div><span class="track"><i style="width:${st.percent || 0}%"></i></span><div class="between" style="margin-top:8px"><small class="sub">${prog} · ${spd}</small><div class="line">${btn('dlCancelBtn', '取消下载', 'x', 'white')}${btn('close', '放到后台', '', 'light')}</div></div></div>`;
+      box.innerHTML = `<div class="progHead"><div class="between"><span>正在下载：${esc(st.current || '准备中…')}</span><b>${st.percent || 0}%</b></div><span class="track"><i style="width:${st.percent || 0}%"></i></span><div class="between" style="margin-top:8px"><small class="sub">${prog} · ${spd}</small><div class="line">${btn('dlCancelBtn', '暂停下载', 'x', 'white')}${btn('close', '放到后台', '', 'light')}</div></div></div>`;
     } else if (st.stage === 'done') {
       clearInterval(dlTimer);
-      box.innerHTML = '<div class="progHead"><div class="between"><span>所选模型已全部下载完成</span><b>100%</b></div><span class="track"><i style="width:100%"></i></span></div>';
+      box.innerHTML = `<div class="progHead">${esc(st.message || '已完成')} ${btn('mcpSetup','接入 AI 工具','plug-zap','green')}</div>`;
     } else if (st.stage === 'error') {
       clearInterval(dlTimer);
       box.innerHTML = `<div class="notice warn">下载中断：${esc(st.error || '网络错误')}（再次点击下载可断点续传）</div>`;
     } else if (st.stage === 'cancelled') {
       clearInterval(dlTimer);
-      box.innerHTML = '<div class="notice">已取消下载（已下载部分已保留，可随时续传）</div>';
+      box.innerHTML = '<div class="notice">已暂停下载（已下载部分已保留，可随时续传）</div>';
     } else {
       box.innerHTML = '';
     }
@@ -1187,9 +1215,10 @@ async function openModelWizard(isFirstRun = false) {
   renderDl(dl);
   if (dl.running) dlTimer = setInterval(pollDl, 1000);
   dlg.task = {
+    verifySetup: () => D.download?.running ? say('请等待组件准备完成') : verifySetup(),
     dlRunBtn: async () => {
       const ids = [...document.querySelectorAll('.dlPick:checked')].map(x => x.value);
-      if (!ids.length) return say('所选模型均已安装，或请勾选需要下载的模型');
+      if (!ids.length) return say('请勾选需要校验或下载的组件');
       const st = await api('startDownload', { ids, mirror: $('#dlMirror')?.checked ?? true });
       renderDl(st);
       clearInterval(dlTimer);
@@ -1198,7 +1227,7 @@ async function openModelWizard(isFirstRun = false) {
     },
     dlCancelBtn: async () => {
       renderDl(await api('cancelDownload'));
-      say('已取消下载');
+      say('已请求暂停，保留已下载部分');
     },
     skipSetup: async () => {
       await api('dismissSetup');
@@ -1303,6 +1332,7 @@ async function act(el) {
       const total = r.doc_rows + r.media_rows + r.disk_files;
       return say(total ? `已清理：文档残留 ${r.doc_rows} 条 · 音视频残留 ${r.media_rows} 条 · 缓存文件 ${r.disk_files} 个（释放 ${bytes(r.freed_bytes)}）` : '当前没有已移除文件的残留缓存');
     }
+    case 'welcome': return welcome();
     case 'modelWizard': return openModelWizard(false);
     case 'backups':
     case 'backupMode':
@@ -1524,7 +1554,7 @@ async function connect() {
   await refresh(true);
   await poll();
   window.syncUpdateBar?.();
-  if (D.need_setup && !dlg.open) openModelWizard(true).catch(() => {});
+  if (D.need_setup && !dlg.open) welcome().catch(fail);
 }
 
 connect().catch(e => { panel.innerHTML = empty('circle-alert', '无法读取本机数据', e.message, btn('diagnose', '运行诊断') + btn('backups', '备份与恢复')); });

@@ -15,7 +15,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from dbcore import ROOT
+from dbcore import ROOT, atomic_write
 
 SERVER_NAME = 'local_rag'
 MARKER_BEGIN = '# >>> AnchorRAG MCP (auto-managed) >>>'
@@ -25,7 +25,7 @@ _RE_PROFILE = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
 
 
 def resolve_python(root: Path = ROOT) -> Path:
-    for rel in ('.venv/Scripts/python.exe', 'runtime/Scripts/python.exe', '.venv/bin/python'):
+    for rel in ('runtime/python.exe', '.venv/Scripts/python.exe', 'runtime/Scripts/python.exe', '.venv/bin/python'):
         cand = root / rel
         if cand.is_file():
             return cand
@@ -93,6 +93,8 @@ def json_client_path(client: str) -> Path:
     mapping = {
         'antigravity': home / '.gemini' / 'antigravity' / 'mcp_config.json',
         'claude': appdata / 'Claude' / 'claude_desktop_config.json',
+        'codex': Path(os.environ.get('CODEX_HOME') or home / '.codex') / 'config.toml',
+        'vscode': appdata / 'Code/User/mcp.json',
         'cursor': home / '.cursor' / 'mcp.json',
     }
     if client not in mapping:
@@ -126,10 +128,40 @@ def install_dsh(root: Path = ROOT, profile: str = '', home_dir: Path | None = No
     return target
 
 
+def client_preview(client, root):
+    entry = standard_entry(root)
+    if client == 'codex':
+        return ('[mcp_servers.local_rag]\ncommand = ' + json.dumps(entry['command'], ensure_ascii=False)
+                + '\nargs = ' + json.dumps(entry['args'], ensure_ascii=False) + '\n')
+    if client == 'vscode':
+        return json.dumps({'servers': {SERVER_NAME: dict(entry, type='stdio')}}, indent=2, ensure_ascii=False)
+    return render_standard_json(root)
+
+
+def install_codex(target, root):
+    import tomllib
+    old = target.read_text('utf-8-sig') if target.exists() else ''
+    block = client_preview('codex', root)
+    before = tomllib.loads(old).get('mcp_servers', {})
+    if SERVER_NAME in before:
+        if before[SERVER_NAME] == tomllib.loads(block)['mcp_servers'][SERVER_NAME]:
+            return target
+        raise ValueError('Codex 已有同名配置，请手动合并，原文件已保留')
+    merged = old + '\n' + block
+    tomllib.loads(merged)
+    if target.exists():
+        shutil.copy2(target, target.with_suffix('.toml.bak'))
+    atomic_write(target, merged.encode())
+    return target
+
+
 def install_json_client(client: str, root: Path = ROOT, config_file: Path | None = None) -> Path:
     """Idempotently merge local_rag into a standard mcpServers JSON config (auto .bak backup)."""
     target = config_file or json_client_path(client)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if client == 'codex':
+        return install_codex(target, root)
+    field = 'servers' if client == 'vscode' else 'mcpServers'
     data: dict = {}
     if target.is_file():
         raw = target.read_text(encoding='utf-8').strip()
@@ -141,25 +173,36 @@ def install_json_client(client: str, root: Path = ROOT, config_file: Path | None
             if not isinstance(parsed, dict):
                 raise ValueError(f'原有配置文件格式异常，未覆盖：{target}')
             data = parsed
-        shutil.copy2(target, target.with_suffix('.json.bak'))
 
-    servers = data.get('mcpServers')
+    servers = data.get(field)
     if servers is None:
         servers = {}
-        data['mcpServers'] = servers
+        data[field] = servers
     elif not isinstance(servers, dict):
         raise ValueError(f'{target} 中的 mcpServers 字段不是对象，未覆盖')
 
-    servers[SERVER_NAME] = standard_entry(root)
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    entry = json.loads(client_preview(client, root))[field][SERVER_NAME]
+    if servers.get(SERVER_NAME) == entry:
+        return target
+    if client == 'vscode' and SERVER_NAME in servers:
+        raise ValueError('VS Code 已有同名配置，请手动合并')
+    if target.exists():
+        shutil.copy2(target, target.with_suffix('.json.bak'))
+    servers[SERVER_NAME] = entry
+    atomic_write(target, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
     return target
 
 
-def _json_has_anchorrag(path: Path) -> bool:
+def _json_has_anchorrag(path: Path, client='') -> bool:
     if not path.is_file():
         return False
     try:
+        if client == 'codex':
+            import tomllib
+            return SERVER_NAME in tomllib.loads(path.read_text('utf-8-sig')).get('mcp_servers', {})
         data = json.loads(path.read_text(encoding='utf-8'))
+        if client == 'vscode':
+            return SERVER_NAME in data.get('servers', {})
         return isinstance(data, dict) and isinstance(data.get('mcpServers'), dict) and SERVER_NAME in data['mcpServers']
     except Exception:
         return False
@@ -180,12 +223,13 @@ def inspect_clients(root: Path = ROOT) -> dict:
         profiles.insert(0, 'web')
 
     json_clients = {}
-    for cid in ('antigravity', 'claude', 'cursor'):
+    for cid in ('antigravity', 'claude', 'cursor', 'codex', 'vscode'):
         cfg_path = json_client_path(cid)
         json_clients[cid] = {
             'path': str(cfg_path),
             'exists': cfg_path.parent.is_dir(),
-            'installed': _json_has_anchorrag(cfg_path),
+            'installed': _json_has_anchorrag(cfg_path, cid),
+            'preview': client_preview(cid, root),
         }
 
     return {

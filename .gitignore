@@ -41,3 +41,7 @@ dsh_cordis.patch.generated.yml
 *.lnk
 .DS_Store
 Thumbs.db
+
+/data-root.txt
+/model-root.txt
+/dist/

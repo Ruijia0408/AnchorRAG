@@ -13,7 +13,7 @@ import sys
 import threading
 from pathlib import Path
 
-from dbcore import BACKGROUND, DB_PATH, ROOT, connect, open_db, table_exists
+from dbcore import BACKGROUND, DB_PATH, ROOT, MODELS, connect, open_db, table_exists
 
 root = ROOT
 if str(root / 'packages') not in sys.path:
@@ -35,12 +35,12 @@ _IDX_CACHE: dict[tuple[str, str], tuple[bytes, list, np.ndarray, object]] = {}
 
 @functools.cache
 def model(name: str):
-    tokenizer = Tokenizer.from_file(str(root / f'models/{name}.json'))
+    tokenizer = Tokenizer.from_file(str(MODELS / f'{name}.json'))
     tokenizer.enable_truncation(max_length=512 if name == 'rank' else 1024)
     cfg = ort.SessionOptions()
     cfg.intra_op_num_threads = 5
     session = ort.InferenceSession(
-        str(root / f'models/{name}.onnx'),
+        str(MODELS / f'{name}.onnx'),
         cfg,
         providers=['CPUExecutionProvider'],
     )
