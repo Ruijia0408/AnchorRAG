@@ -435,7 +435,7 @@ const GUIDE_STEPS = [
   ['1', '准备本地模型', '按本机硬件推荐一键后台下载检索与视觉模型，支持断点续传。', 'modelWizard', '打开模型管理 →'],
   ['2', '导入课程资料', '拖入 PDF / PPT / 图片 / 音视频，或通过视频链接直接归入对应知识库。', 'importHub', '去导入资料 →'],
   ['3', '本地建立索引', '点上方「立即处理」或等接电空闲自动推进，完成文本与视觉结构核验。', 'progress', '查看处理进度 →'],
-  ['4', '接入 AI 使用', '将生成的 MCP 配置接入客户端，在「输出样式」一键复制整理指令发给 AI。', 'go', '配置输出样式 →', 'data-v="style"'],
+  ['4', '接入 AI 工具', '一键接入 DeepSeek Harness、Antigravity、Claude Desktop 或 Cursor，即可让 AI 读取本地知识库。', 'mcpSetup', '接入 AI 工具 →'],
 ];
 
 function guideDismissed() {
@@ -771,7 +771,7 @@ async function extras() {
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
   <details class="gap"><summary>模型组件 · ${x.models.filter(m => m.ok).length}/${x.models.length}</summary>${x.models.map(m => `<div class="between gap"><span>${esc(m.name)}</span>${chip(m.ok ? '已安装' : '缺失', m.ok ? '' : 'amber')}</div>`).join('')}</details></section>
-  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.0.3')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
+  <section class="panel"><h2>维护与记录</h2><div class="line gap">${btn('mcpSetup', '接入 AI 工具', 'plug-zap', 'light')}${btn('health', '处理警告', 'eye')}${btn('purgeRemoved', '清理已移除缓存', 'trash', 'white')}${btn('history', '归档记录', 'list')}${btn('memoryWindow', '记忆与经验', 'notebook-tabs')}${btn('folder', '分析报告', 'folder-open', 'white', 'data-folder="reports"')}${btn('guideModal', '使用指引', 'info', 'white')}${btn('checkUpdate', '检查更新', 'refresh-cw', 'white')}</div><p class="sub gap">当前版本 AnchorRAG v${esc(D.version || '1.0.4')} · 已登记音视频 ${C().media.length} 份</p><p class="sub gap">资料和原图保存在本机。只在你明确要求时由 AI 客户端调用知识库。</p></section></div>`);
 }
 
 async function upload(list, target) {
@@ -933,6 +933,89 @@ function openDeleteFileModal(relPath) {
       say('已移入回收站：' + name);
     },
   };
+}
+
+async function openMcpSetupModal(tab = 'dsh') {
+  const cfg = await api('mcpConfig');
+  const profOpts = [['', '全局生效（cordis.patch.yml · 推荐）'], ...(cfg.dsh_profiles || []).map(p => [p, `仅 ${p} profile（profiles/${p}/cordis.patch.yml）`])];
+  const tabs = [
+    ['dsh', 'DeepSeek Harness（推荐）'],
+    ['antigravity', 'Antigravity'],
+    ['claude', 'Claude Desktop'],
+    ['cursor', 'Cursor'],
+  ];
+  const labelMap = {
+    dsh: 'DeepSeek Harness',
+    antigravity: 'Antigravity',
+    claude: 'Claude Desktop',
+    cursor: 'Cursor',
+  };
+
+  const renderTab = active => {
+    if (!labelMap[active]) active = 'dsh';
+    const tabBar = `<div class="tabs">${tabs.map(([id, lbl]) => `<button type="button" class="${active === id ? 'sel' : ''}" data-do="mcpTab" data-k="${id}">${esc(lbl)}</button>`).join('')}</div>`;
+    let body = '';
+    let copyText = cfg.generic_json;
+
+    if (active === 'dsh') {
+      copyText = cfg.dsh_yaml;
+      body = `<div class="hwBanner">
+        <div class="between"><b>DeepSeek Harness</b>${chip(cfg.dsh_global_installed ? '已接入' : cfg.dsh_exists ? '已检测到安装目录' : '将自动创建配置目录', cfg.dsh_global_installed ? '' : 'neutral')}</div>
+        <small class="sub">配置目录：${esc(cfg.dsh_home)}</small>
+      </div>
+      <label for="dshProf">写入位置（自动备份 .bak，不覆盖其他已有配置）</label>
+      <div class="line">
+        <select id="dshProf" class="grow">${opts(profOpts, '')}</select>
+        ${btn('installClientBtn', '一键接入 DeepSeek Harness', 'plug-zap', 'green')}
+      </div>
+      <label>配置预览（<code>cordis.patch.yml</code>）</label>
+      <pre class="promptPreview">${esc(cfg.dsh_yaml)}</pre>`;
+    } else {
+      const info = (cfg.clients || {})[active] || { path: '', exists: false, installed: false };
+      const name = labelMap[active];
+      body = `<div class="hwBanner">
+        <div class="between"><b>${esc(name)}</b>${chip(info.installed ? '已接入' : info.exists ? '已检测到配置文件' : '将自动创建配置文件', info.installed ? '' : 'neutral')}</div>
+        <small class="sub">配置文件：${esc(info.path)}</small>
+      </div>
+      <div class="line gap">${btn('installClientBtn', '一键接入 ' + name, 'plug-zap', 'green')}</div>
+      <p class="sub gap">点击一键接入会自动安全合并进上方配置文件（自动备份 <code>.bak</code>，不覆盖其他已接入的工具），也可手动复制下方配置：</p>
+      <pre class="promptPreview gap">${esc(cfg.generic_json)}</pre>`;
+    }
+
+    modal(
+      '接入 AI 工具',
+      tabBar + body,
+      btn('copyMcpCfg', '复制配置', 'copy', 'white') + btn('close', '完成', '', 'light'),
+      true
+    );
+    dlg.task = {
+      mcpTab: () => {},
+      installClientBtn: async () => {
+        const payload = active === 'dsh'
+          ? { client: 'dsh', profile: $('#dshProf')?.value || '' }
+          : { client: active };
+        const res = await api('installClient', payload);
+        if (active === 'dsh') {
+          cfg.dsh_exists = true;
+          cfg.dsh_global_installed = cfg.dsh_global_installed || !payload.profile;
+        } else if (cfg.clients && cfg.clients[active]) {
+          cfg.clients[active].exists = true;
+          cfg.clients[active].installed = true;
+        }
+        say(`已接入 ${labelMap[active]}（${res.path}），重启客户端即可生效`);
+        renderTab(active);
+      },
+      copyMcpCfg: async () => {
+        await navigator.clipboard.writeText(copyText);
+        say('已复制配置到剪贴板');
+      },
+    };
+    for (const b of dlg.querySelectorAll('[data-do="mcpTab"]')) {
+      b.onclick = e => { e.stopPropagation(); renderTab(b.dataset.k); };
+    }
+  };
+
+  renderTab(tab);
 }
 
 function openNewSubdirModal() {
@@ -1274,6 +1357,7 @@ async function act(el) {
     case 'moveFileModal': return openMoveFileModal(k);
     case 'deleteFileModal': return openDeleteFileModal(k);
     case 'newSubdir': return openNewSubdirModal();
+    case 'mcpSetup': return openMcpSetupModal();
     case 'open': case 'pageBack': case 'pageNext': case 'extract': return openDoc(id, Number(n) || 1, a === 'extract');
     case 'pause': case 'resume': await api('monitor', { pause: a === 'pause' }); await refresh(true); return say(a === 'pause' ? '已请求暂停' : '已恢复自动模式');
     case 'saveConfig': {

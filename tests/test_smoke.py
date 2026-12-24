@@ -101,6 +101,40 @@ class TestPureLogic(unittest.TestCase):
         with self.assertRaises(ValueError):
             control.dispatch('openRelease', {'url': 'https://evil.example.com/phish'})
 
+    def test_mcp_clients_unified_render_and_install(self):
+        import json
+        import mcp_clients as mc
+
+        yml = mc.render_dsh_yaml(ROOT)
+        self.assertIn("@deepseek-ai/dsh-mcp-client", yml)
+        self.assertIn("serverName: local_rag", yml)
+        self.assertIn("transport: stdio", yml)
+
+        std = json.loads(mc.render_standard_json(ROOT))
+        self.assertIn('local_rag', std['mcpServers'])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_dsh = pathlib.Path(tmp) / '.dsh'
+            p1 = mc.install_dsh(ROOT, profile='', home_dir=fake_dsh)
+            self.assertEqual(p1, fake_dsh / 'cordis.patch.yml')
+            first = p1.read_text('utf-8')
+            p1.write_text('# user custom\n' + first, encoding='utf-8')
+            mc.install_dsh(ROOT, profile='', home_dir=fake_dsh)
+            second = p1.read_text('utf-8')
+            self.assertIn('# user custom', second)
+            self.assertEqual(second.count('id: mcp-anchorrag'), 1)
+            self.assertTrue(p1.with_suffix('.yml.bak').is_file())
+
+            for client in ('antigravity', 'claude', 'cursor'):
+                cfg_file = pathlib.Path(tmp) / f'{client}_mcp.json'
+                cfg_file.write_text(json.dumps({'mcpServers': {'other': {'command': 'echo'}}}), encoding='utf-8')
+                out = mc.install_json_client(client, ROOT, config_file=cfg_file)
+                self.assertEqual(out, cfg_file)
+                data = json.loads(cfg_file.read_text('utf-8'))
+                self.assertIn('other', data['mcpServers'])
+                self.assertIn('local_rag', data['mcpServers'])
+                self.assertTrue(cfg_file.with_suffix('.json.bak').is_file())
+
 
 class TestMcpContract(unittest.TestCase):
     def test_mcp_tool_names(self):

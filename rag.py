@@ -462,6 +462,11 @@ if __name__ == '__main__':
         else:
             print(search(sys.argv[1]))
     else:
+        import os
+        import warnings
+
+        os.environ.setdefault('PYTHONUTF8', '1')
+        warnings.filterwarnings('ignore')
         from mcp.server.mcpserver import MCPServer
         import personal
         import speech

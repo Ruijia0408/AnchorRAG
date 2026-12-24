@@ -434,23 +434,61 @@ def update_snapshot() -> dict:
         return dict(_upd_state)
 
 
+def _fetch_latest_release() -> tuple[str, str, str]:
+    """Resolve latest version without hitting GitHub REST API rate limits.
+
+    Primary: follow 302 redirect on github.com/<repo>/releases/latest -> .../tag/vX.Y.Z
+    Fallback: read raw VERSION file from main branch.
+    Optional notes: extract latest section from raw CHANGELOG.md.
+    """
+    ua = {'User-Agent': f'AnchorRAG/{APP_VERSION}'}
+    latest = ''
+    html_url = f'https://github.com/{UPDATE_REPO}/releases'
+
+    # 1. Primary: web redirect (immune to api.github.com 60 req/hr rate limit)
+    try:
+        req = urllib.request.Request(f'https://github.com/{UPDATE_REPO}/releases/latest', headers=ua, method='HEAD')
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            final_url = resp.geturl()
+        m = re.search(r'/releases/tag/v?([^/?#]+)', final_url)
+        if m:
+            latest = m.group(1).strip()
+            html_url = final_url
+    except Exception:
+        pass
+
+    # 2. Fallback: raw VERSION file on main branch
+    if not latest:
+        req = urllib.request.Request(f'https://raw.githubusercontent.com/{UPDATE_REPO}/main/VERSION', headers=ua)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            latest = resp.read().decode('utf-8').strip().lstrip('vV')
+        if latest:
+            html_url = f'https://github.com/{UPDATE_REPO}/releases/tag/v{latest}'
+
+    if not latest:
+        raise RuntimeError('未能解析最新版本号')
+
+    # 3. Best-effort release notes from raw CHANGELOG.md (never fails update check)
+    notes = ''
+    try:
+        req = urllib.request.Request(f'https://raw.githubusercontent.com/{UPDATE_REPO}/main/CHANGELOG.md', headers=ua)
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            cl = resp.read().decode('utf-8', errors='ignore')
+        m = re.search(rf'## \[{re.escape(latest)}\][^\n]*\n(.*?)(?=\n## \[|\Z)', cl, re.S)
+        if m:
+            notes = m.group(1).strip()[:1200]
+    except Exception:
+        pass
+    return latest, html_url, notes
+
+
 def check_update(force: bool = False) -> dict:
     now = time.time()
     with UPD_LOCK:
         if not force and _upd_state['checked_at'] and now - _upd_state['checked_at'] < UPDATE_TTL:
             return dict(_upd_state)
-    url = f'https://api.github.com/repos/{UPDATE_REPO}/releases/latest'
-    req = urllib.request.Request(
-        url,
-        headers={'Accept': 'application/vnd.github+json', 'User-Agent': f'AnchorRAG/{APP_VERSION}'},
-    )
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-        tag = str(data.get('tag_name') or '').strip()
-        latest = tag.lstrip('vV') or APP_VERSION
-        html_url = str(data.get('html_url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
-        notes = str(data.get('body') or '').strip()[:1200]
+        latest, html_url, notes = _fetch_latest_release()
         has_upd = _parse_ver(latest) > _parse_ver(APP_VERSION)
         with UPD_LOCK:
             _upd_state.update(
@@ -961,6 +999,30 @@ def _handle_delete_file(d: dict) -> dict:
     return {'ok': True, 'deleted': src_rel}
 
 
+def _handle_mcp_config() -> dict:
+    import mcp_clients
+
+    return mcp_clients.inspect_clients(BASE)
+
+
+def _handle_install_dsh(d: dict) -> dict:
+    import mcp_clients
+
+    target = mcp_clients.install_dsh(BASE, profile=str(d.get('profile') or ''))
+    return {'ok': True, 'path': str(target)}
+
+
+def _handle_install_client(d: dict) -> dict:
+    import mcp_clients
+
+    client = str(d.get('client') or '').strip().lower()
+    if client == 'dsh':
+        target = mcp_clients.install_dsh(BASE, profile=str(d.get('profile') or ''))
+    else:
+        target = mcp_clients.install_json_client(client, BASE)
+    return {'ok': True, 'path': str(target)}
+
+
 def dispatch(action: str, d: dict):
     if action in ('correct', 'create', 'undo', 'assign'):
         with LOCK:
@@ -1062,6 +1124,12 @@ def dispatch(action: str, d: dict):
         return _handle_move_file(d)
     if action == 'deleteFile':
         return _handle_delete_file(d)
+    if action == 'mcpConfig':
+        return _handle_mcp_config()
+    if action == 'installDsh':
+        return _handle_install_dsh(d)
+    if action == 'installClient':
+        return _handle_install_client(d)
     raise ValueError('操作不存在')
 
 

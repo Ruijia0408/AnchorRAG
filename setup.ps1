@@ -53,4 +53,6 @@ Write-Host '[5/5] 正在生成 MCP 配置并检查本地模型/引擎 ...'
 Write-Host ''
 Write-Host '初始化完成！' -ForegroundColor Green
 Write-Host '- 启动管理中心：双击 start_console.bat'
-Write-Host '- 接入 AI 客户端：复制 mcp_config.generated.json 到 Antigravity / Claude / Cursor / Codex 的 MCP 配置'
+Write-Host '- 接入 AI 工具：在管理中心点「接入 AI 工具」一键接入 DeepSeek Harness / Antigravity / Claude Desktop / Cursor，或运行：'
+Write-Host '    .venv\Scripts\python.exe scripts\generate_mcp_config.py --install dsh'
+Write-Host '    (支持 dsh / antigravity / claude / cursor)'

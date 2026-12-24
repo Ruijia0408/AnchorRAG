@@ -35,6 +35,7 @@ engine/*
 
 # Generated local configs & OS artifacts
 mcp_config.generated.json
+dsh_cordis.patch.generated.yml
 *.lnk
 .DS_Store
 Thumbs.db

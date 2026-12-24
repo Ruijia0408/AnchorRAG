@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-24
+
+### Added
+- **Unified One-Click AI Tool Integration (`mcp_clients.py`, `control.py`, `console/app.js`, `scripts/generate_mcp_config.py`)**:
+  - Added one-click idempotent installation with automatic `.bak` backup for **all 4 supported clients**: **DeepSeek Harness** (`cordis.patch.yml`), **Antigravity** (`mcp_config.json`), **Claude Desktop** (`claude_desktop_config.json`), and **Cursor** (`.cursor/mcp.json`), merging `local_rag` without overwriting existing entries.
+  - Simplified UI wording and icon to plain-language **「接入 AI 工具」** (`plug-zap`), removing unused VS Code and Codex CLI tabs.
+
+### Fixed
+- **Rate-Limit-Free Update Checker (`control.py`)**: Replaced `api.github.com` (subject to 60 req/hr unauthenticated 403 rate limits) with `github.com/.../releases/latest` redirect resolution + `raw.githubusercontent.com/.../VERSION` fallback and raw `CHANGELOG.md` release notes parsing.
+- **MCP stdio Startup Hardening (`rag.py`)**: Forced `PYTHONUTF8=1` and suppressed Python warnings prior to MCP `stdio` transport startup.
+- **DeepSeek Harness Profile Detection (`mcp_clients.py`)**: Filtered out `node_modules` and hidden directories under `.dsh/profiles/`.
+
 ## [1.0.3] - 2026-12-23
 
 ### Added

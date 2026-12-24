@@ -1,0 +1,21 @@
+# DeepSeek Harness (dsh) Cordis Patch for AnchorRAG MCP
+# Place in:
+#   Global (all profiles): %USERPROFILE%\.dsh\cordis.patch.yml  (or $DSH_HOME/cordis.patch.yml)
+#   Web profile only:      %USERPROFILE%\.dsh\profiles\web\cordis.patch.yml
+# Or run once via CLI:
+#   npx @deepseek-ai/dsh web --patch ./dsh_cordis.patch.generated.yml
+
+- insert:
+    - id: mcp-anchorrag
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: local_rag
+        transport: stdio
+        command: 'C:/path/to/AnchorRAG/.venv/Scripts/python.exe'
+        args:
+          - '-X'
+          - 'utf8'
+          - 'C:/path/to/AnchorRAG/rag.py'
+        cwd: 'C:/path/to/AnchorRAG'
+        env:
+          PYTHONUTF8: '1'

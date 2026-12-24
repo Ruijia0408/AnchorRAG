@@ -1,10 +1,10 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.0.3-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.4-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **AnchorRAG** 是一款面向个人学习、科研与文档整理的 **100% 本地化多模态 RAG + MCP（Model Context Protocol）知识库系统**。  
-它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（Antigravity / Claude / Cursor / Codex）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
+它把本地轻量模型（BGE-M3 检索 + Qwen3.5-9B 视觉转录与三杠杆定向复查 + 可选 Qwen3-ASR 音视频转写）与云端旗舰大模型（DeepSeek Harness / Antigravity / Claude Desktop / Cursor）无缝衔接：**本地做重活、省额度、保隐私，云端按需看原图兜底精度**。
 
 ---
 
@@ -67,20 +67,32 @@ cd AnchorRAG
 2. 把课程资料（PDF / PPTX / 图片等）拖入管理中心，或直接放进 `Documents/<课程名>/`。
 3. 点击管理中心**立即处理**（或双击 `start_index.bat`）建立本地索引。
 
-### 第 4 步：接入 AI 客户端（MCP）
-`setup.ps1` 会自动在根目录生成填好本机绝对路径的 **`mcp_config.generated.json`**。将其中的 `local_rag` 配置合并到你的客户端 MCP 配置文件即可（兼容 Antigravity、Claude Desktop、Cursor、Codex 等）：
+### 第 4 步：接入 AI 工具
 
-```json
-{
-  "mcpServers": {
-    "local_rag": {
-      "command": "C:/path/to/AnchorRAG/.venv/Scripts/python.exe",
-      "args": ["-X", "utf8", "C:/path/to/AnchorRAG/rag.py"],
-      "env": { "PYTHONUTF8": "1" }
-    }
-  }
-}
+所有主流 AI 工具均由 [mcp_clients.py](mcp_clients.py) 统一生成与安全写入（自动创建目录、自动 `.bak` 备份、不覆盖其他已有配置）：
+
+| AI 工具 | 默认配置文件路径 | 接入方式 |
+| :--- | :--- | :--- |
+| **DeepSeek Harness**（推荐） | `%USERPROFILE%\.dsh\cordis.patch.yml` | 管理中心一键接入 / `--install dsh` |
+| **Antigravity** | `%USERPROFILE%\.gemini\antigravity\mcp_config.json` | 管理中心一键接入 / `--install antigravity` |
+| **Claude Desktop** | `%APPDATA%\Claude\claude_desktop_config.json` | 管理中心一键接入 / `--install claude` |
+| **Cursor** | `%USERPROFILE%\.cursor\mcp.json` | 管理中心一键接入 / `--install cursor` |
+
+#### 最快方式（图形化一键接入）
+打开桌面管理中心，点击总览指引第 4 步或「系统设置 → **接入 AI 工具**」，切换标签页即可**一键接入**对应工具（重启客户端生效）。
+
+#### 命令行一键接入
+```powershell
+# 一键接入 DeepSeek Harness（加 --profile web 仅写 web profile）
+.venv\Scripts\python.exe scripts\generate_mcp_config.py --install dsh
+
+# 一键接入 Antigravity / Claude Desktop / Cursor
+.venv\Scripts\python.exe scripts\generate_mcp_config.py --install antigravity
+.venv\Scripts\python.exe scripts\generate_mcp_config.py --install claude
+.venv\Scripts\python.exe scripts\generate_mcp_config.py --install cursor
 ```
+
+> 接入 DeepSeek Harness 后，工具将自动以 `mcp__local_rag__*` 命名空间注册（如 `mcp__local_rag__search`、`mcp__local_rag__read_pages`、`mcp__local_rag__full_start`）。
 
 > **推荐同步配置 Agent 预设**：将 `agent-presets/rules/local-rag.md` 添加到你的 AI 规则中，并将 `agent-presets/skills/course-synthesis/` 放入技能目录，即可让 AI 自动遵守“单点 `search` / 轻全量 `read_pages` / 重全量 `full_start`”三档路由，避免无效 token 消耗。
 
