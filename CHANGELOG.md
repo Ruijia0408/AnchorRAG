@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.1) - 2026-12-26
+
+- 合并资料管理导航与课程列表，统一搜索入口，支持折叠课程、按状态筛选和直接跳页预览。
+- 文件与文件夹支持多选、复制、移动、拖放、重命名和移入 Windows 回收站。移动时同步索引路径和全量任务引用，删除前提示受影响的资料。
+- 修复子目录导入和打开位置、目录状态与筛选残留问题。管理中心使用内置右键菜单，调整暗色模式下使用指引的提示框。
+
 ## [1.1.0](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.0) - 2026-12-24
 
 - Windows 安装程序、便携包、可选离线检索包；分开设置程序、资料和模型目录。

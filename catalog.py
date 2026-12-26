@@ -99,12 +99,17 @@ def connection():
         conn.close()
 
 
+def reserved(name):
+    # os.path.isreserved was added in Python 3.13.
+    return os.path.isreserved(name) if hasattr(os.path, 'isreserved') else Path(name).is_reserved()
+
+
 def safe(path) -> Path:
     p = Path(path)
     if not p.is_relative_to(docs) or not p.resolve().is_relative_to(docs.resolve()):
         raise ValueError('路径超出资料库')
     for part in p.relative_to(docs).parts:
-        if not part or part in ('.', '..') or part != part.strip() or part.endswith('.') or os.path.isreserved(part) or _RE_BAD_PART.search(part):
+        if not part or part in ('.', '..') or part != part.strip() or part.endswith('.') or reserved(part) or _RE_BAD_PART.search(part):
             raise ValueError('文件名无效')
     for d in (p, *p.parents):
         if d == docs:

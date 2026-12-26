@@ -240,14 +240,15 @@ async function openDoc(id, page = 1, extract = false) {
         await api('verify', { id, page, h: x.h, version: x.outline.version, body: $('#editTree').value });
         await refresh();
         if (t === modalRev && dlg.open) {
-          await openDoc(id, page);
+          await (view==='docs' ? window.fullPreview : openDoc)(id, page);
           await refresh(true);
         }
       },
     };
   }
   if ($('#jumpnum')) {
-    $('#jumpnum').onchange = e => openDoc(id, Math.max(1, Math.min(x.total, parseInt(e.target.value, 10) || 1))).catch(fail);
+    if (view==='docs') $('#jumpnum').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
+    $('#jumpnum').onchange = e => (view==='docs' ? window.fullPreview : openDoc)(id, Math.max(1, Math.min(x.total, parseInt(e.target.value, 10) || 1))).catch(fail);
   }
   const pic = $('#preview');
   if (pic) setImage(pic, await api('image', { id, page }));
@@ -491,142 +492,365 @@ function home() {
 }
 
 /* ==================== Documents Browser ==================== */
+const picked = new Set();
+const docParent = path => path.split('/').slice(0,-1).join('/');
+const docName = path => path.split('/').pop();
+let shown = [], lastPick = -1, pickScope = '', dragged = null;
+const docApi = (op, args) => api('documents', {op, ...args});
+
 function docs() {
-  const prefix = dirPath ? dirPath + '/' : '';
-  const mediaFiles = C().media.map((m, i) => ({
-    ...m,
-    id: 'media' + i,
-    media: true,
-    name: m.path.split('/').pop(),
-    folder: m.path.split('/').slice(0, -1).join('/'),
-    status: m.error || ['risk', 'failed'].includes(m.state) || ['risk', 'failed'].includes(m.visual?.state)
-      ? 'warn'
-      : ['done', 'silent'].includes(m.state) && (!m.visual || m.visual.state === 'done') ? 'ready' : 'pending',
-    ext: m.path.split('.').pop().toLowerCase(),
-  }));
-  const inScope = [...D.files, ...mediaFiles].filter(f => !dirPath || f.path.startsWith(prefix));
-  const topShelf = dirPath ? dirPath.split('/')[0] : '';
-  current = topShelf;
-  const segs = dirPath ? dirPath.split('/') : [];
-  let acc = '';
-  const crumbs = [
-    '<button type="button" class="crumb" data-do="cd" data-k="">全部知识库</button>',
-    ...segs.map(s => {
-      acc = acc ? acc + '/' + s : s;
-      return `<span class="sep">/</span><button type="button" class="crumb" data-do="cd" ${keyAttr(acc)}>${esc(display(s))}</button>`;
-    }),
-  ].join('');
-  const upPath = segs.length > 1 ? segs.slice(0, -1).join('/') : '';
-
-  mainTarget().innerHTML =
-    pagehead('资料管理', '按目录浏览文件，按 / 快速搜索，按 Esc 清空筛选。', btn('new', '新建知识库', 'plus', 'white') + btn('inbox', '投递箱 · ' + C().inbox.length, 'inbox', 'light'))
-    + `<div class="filter">${field('docQ', '搜索文件名或路径（Esc 清空）', docSearch)}<select id="docState" aria-label="状态">${opts([['', '全部状态'], ['risk', '需回查原图'], ['ready', '已就绪'], ['pending', '待处理']], docStatus)}</select><select id="docSort" aria-label="排序">${opts([['name', '按名称'], ['mtime', '按修改时间'], ['size', '按文件大小']], docSort)}</select><div class="toggle">${btn('docView', '', 'list', docView === 'list' ? 'sel' : '', 'data-k="list" title="列表视图"')}${btn('docView', '', 'grid-2x2', docView === 'grid' ? 'sel' : '', 'data-k="grid" title="网格视图"')}</div></div>`
-    + `<div class="between gap"><div class="crumbs">${dirPath ? btn('cd', '', 'chevron-left', 'white', keyAttr(upPath) + ' title="返回上一级"') : ''}${crumbs}</div><div class="line">${topShelf ? btn('styleFor', '生成整理指令', 'notebook-pen', 'light', keyAttr(topShelf)) + btn('newSubdir', '新建子目录', 'folder-plus', 'white') + btn('import', '导入', 'plus', 'green', keyAttr(topShelf)) + btn('shelfFolder', '打开目录', 'folder-open', 'white', keyAttr(topShelf)) + btn('sections', '章节目录', 'list-tree', 'white') : ''}</div></div><div id="filelist" class="gap"></div>`;
-
-  const matchStatus = f => {
-    if (!docStatus) return true;
-    if (docStatus === 'risk') return Boolean(f.risks || f.status === 'warn');
-    if (docStatus === 'ready') return f.status === 'ready' && !f.risks;
-    if (docStatus === 'pending') return f.status === 'pending';
-    return true;
-  };
-  const sortItems = arr => {
-    const a = [...arr];
-    if (docSort === 'mtime') a.sort((x, y) => (y.mtime || 0) - (x.mtime || 0));
-    else if (docSort === 'size') a.sort((x, y) => (y.size || 0) - (x.size || 0));
-    else a.sort((x, y) => x.name.localeCompare(y.name, 'zh-CN', { numeric: true }));
-    return a;
-  };
-
-  function renderList() {
-    docSearch = $('#docQ').value.trim();
-    docStatus = $('#docState').value;
-    docSort = $('#docSort').value;
-    const filtering = Boolean(docSearch || docStatus);
-    const q = docSearch.toLowerCase();
-    let html = '';
-
-    if (!filtering) {
-      const dirs = new Map();
-      if (!dirPath) {
-        for (const [k] of shelves()) dirs.set(k, { path: k, name: display(k), count: 0, risks: 0, pending: 0, size: 0, mtime: 0 });
-      }
-      for (const fullDir of (D.dirs || [])) {
-        if (dirPath && !fullDir.startsWith(prefix)) continue;
-        const rel = dirPath ? fullDir.slice(prefix.length) : fullDir;
-        if (!rel || rel.includes('/')) continue;
-        if (!dirs.has(rel)) dirs.set(rel, { path: fullDir, name: dirPath ? rel : display(rel), count: 0, risks: 0, pending: 0, size: 0, mtime: 0 });
-      }
-      for (const f of inScope) {
-        const rel = dirPath ? f.path.slice(prefix.length) : f.path;
-        const slash = rel.indexOf('/');
-        if (slash > 0) {
-          const name = rel.slice(0, slash);
-          const full = prefix + name;
-          let d = dirs.get(name);
-          if (!d) {
-            d = { path: full, name: dirPath ? name : display(name), count: 0, risks: 0, pending: 0, size: 0, mtime: 0 };
-            dirs.set(name, d);
-          }
-          if (f.media) d.media = true;
-          d.count++;
-          d.size += f.size || 0;
-          if ((f.mtime || 0) > d.mtime) d.mtime = f.mtime || 0;
-          if (f.risks || f.status === 'warn') d.risks++;
-          if (f.status === 'pending') d.pending++;
-        }
-      }
-      const dirList = sortItems([...dirs.values()]);
-      if (dirList.length) {
-        const dirBadge = d => d.risks ? chip(d.risks + ' 需回查', 'amber') : d.media ? chip('含音视频', 'neutral') : d.count ? chip('已就绪') : chip('空目录', 'neutral');
-        html += docView === 'list'
-          ? `<div class="panel doclist">${dirList.map(d => `<button type="button" class="docrow" data-do="cd" ${keyAttr(d.path)}><span class="diricon">${I('folder', 'sm')}</span><span class="grow"><b class="clip">${esc(d.name)}</b><small>${d.count} 份资料 · ${bytes(d.size)}</small></span>${dirBadge(d)}${I('chevron-right', 'sm')}</button>`).join('')}</div>`
-          : `<div class="dirgrid">${dirList.map(d => `<button type="button" class="dircard panel" data-do="cd" ${keyAttr(d.path)}><span class="diricon">${I('folder', 'lg')}</span><span class="grow"><strong class="clip">${esc(d.name)}</strong><small>${d.count} 份 · ${bytes(d.size)}</small></span>${dirBadge(d)}${I('chevron-right', 'sm')}</button>`).join('')}</div>`;
-      }
-    }
-
-    const rawFiles = filtering
-      ? inScope.filter(f => (!q || f.path.toLowerCase().includes(q)) && matchStatus(f))
-      : inScope.filter(f => (f.folder === '.' ? '' : f.folder) === dirPath);
-    const xs = sortItems(rawFiles);
-    if (xs.length) {
-      const per = docView === 'grid' ? 20 : 24;
-      const max = Math.max(1, Math.ceil(xs.length / per));
-      num = Math.min(max, Math.max(1, num));
-      const slice = xs.slice((num - 1) * per, num * per);
-      const statusChip = f => f.media
-        ? chip(`${f.kind} · ${f.visual ? '画面' + frameState(f) : speechState(f)}`, f.error ? 'amber' : 'neutral')
-        : f.risks ? chip('需回查', 'amber') : f.done ? chip('已结构化') : label(f);
-      html += docView === 'grid'
-        ? `<div class="filegrid gap">${slice.map(f => `<div class="tileWrap"><button class="tile panel" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}">${thumb(f)}<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b><small class="clip">${filtering ? esc(f.folder) : bytes(f.size)}</small>${statusChip(f)}</button><div class="tileOps">${btn('moveFileModal', '', 'folder-input', 'icon', `data-k="${esc(f.path)}" title="移动 / 重命名" aria-label="移动或重命名"`)}${btn('deleteFileModal', '', 'trash', 'icon dangerIcon', `data-k="${esc(f.path)}" title="移入回收站" aria-label="删除文件"`)}</div></div>`).join('')}</div>`
-        : `<div class="panel doclist gap">${slice.map(f => `<div class="docrowWrap"><button type="button" class="docrow" data-do="${f.media ? 'mediaList' : 'open'}" data-id="${f.id}"><span class="docic">${I(isImg(f) ? 'image' : 'file-text', 'sm')}</span><span class="grow"><b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>${filtering ? `<small class="clip">${esc(f.folder)}</small>` : ''}</span><small class="docmeta">${bytes(f.size)}</small>${statusChip(f)}</button><div class="docOps">${btn('moveFileModal', '', 'folder-input', 'icon', `data-k="${esc(f.path)}" title="移动 / 重命名" aria-label="移动或重命名"`)}${btn('deleteFileModal', '', 'trash', 'icon dangerIcon', `data-k="${esc(f.path)}" title="移入回收站" aria-label="删除文件"`)}</div></div>`).join('')}</div>`;
-      if (max > 1 || filtering) {
-        html += `<div class="pager"><small>共 ${xs.length} 份${filtering ? '（递归筛选）' : ''}</small>${max > 1 ? btn('prev', '', 'chevron-left', 'white', num === 1 ? 'disabled' : '') + `${num} / ${max}` + btn('next', '', 'chevron-right', 'white', num === max ? 'disabled' : '') : ''}</div>`;
-      }
-    }
-
-    if (!html) html = empty('inbox', filtering ? '没有匹配条件的资料' : '当前目录暂无资料');
-    const fl = $('#filelist');
-    fl.innerHTML = html;
-    fl.classList.remove('viewEnter');
-    void fl.offsetWidth;
-    fl.classList.add('viewEnter');
-    if (docView === 'grid') thumbnails();
+  const dirs = new Set([...D.dirs, ...shelves().map(([k]) => k)]);
+  while (dirPath && !dirs.has(dirPath)) dirPath = docParent(dirPath);
+  current = dirPath.split('/')[0];
+  const scope = JSON.stringify([dirPath, docSearch, docStatus]);
+  if (pickScope !== scope) picked.clear();
+  pickScope = scope;
+  lastPick = -1;
+  const query = docSearch.toLowerCase();
+  const filtering = !!(query || docStatus);
+  const crumbs = [btn('cd','全部资料','','crumb',keyAttr(''))];
+  let path = '';
+  for (const part of dirPath ? dirPath.split('/') : []) {
+    path += (path ? '/' : '') + part;
+    crumbs.push(btn('cd',esc(path === current ? display(part) : part),'','crumb',keyAttr(path)));
   }
-
-  $('#docQ').oninput = () => { num = 1; renderList(); };
-  $('#docQ').onkeydown = e => {
-    if (e.key === 'Escape' && $('#docQ').value) {
-      $('#docQ').value = '';
-      num = 1;
-      renderList();
-    }
-  };
-  for (const s of ['docState', 'docSort']) $('#' + s).onchange = () => { num = 1; renderList(); };
-  renderList();
+  const media = C().media.map((m,i) => ({
+    ...m, media:true, id:'media'+i, name:docName(m.path), ext:docName(m.path).split('.').pop().toLowerCase(),
+    status:m.error || [m.state,m.visual?.state].includes('failed') ? 'failed' :
+      [m.state,m.visual?.state].includes('risk') ? 'warn' :
+      ['done','silent'].includes(m.state) && (!m.visual || m.visual.state === 'done') ? 'ready':'pending'
+  }));
+  const pool = [...D.files,...media].filter(f => !dirPath || f.path.startsWith(dirPath+'/'));
+  const folders = new Map();
+  for (const path of dirs) {
+    if (docParent(path)!==dirPath || filtering) continue;
+    folders.set(path,{path,name:dirPath ? docName(path) : display(path),dir:true,count:0,size:0,mtime:0});
+  }
+  const state = f => f.status==='failed' ? 'failed' : f.risks || f.status==='warn' ? 'risk' :
+    f.status==='pending' ? 'pending' : 'ready';
+  for (const f of pool) {
+    const d = folders.get(f.path.split('/').slice(0,crumbs.length).join('/'));
+    if (!d) continue;
+    d.count++;
+    d.size += f.size || 0;
+    d.mtime = Math.max(d.mtime,f.mtime || 0);
+    const flag = state(f);
+    d[flag] = (d[flag] || 0)+1;
+  }
+  const sort = (a,b) => (docSort !== 'name' && (b[docSort] || 0)-(a[docSort] || 0)) ||
+    a.name.localeCompare(b.name,'zh-CN',{numeric:true});
+  const matches = pool.filter(f => (filtering || docParent(f.path)===dirPath) &&
+    f.path.toLowerCase().includes(query) && (!docStatus || state(f)===docStatus)).sort(sort);
+  const all = [...[...folders.values()].sort(sort),...matches];
+  const available = new Set(all.map(f=>f.path));
+  for (const path of picked) if (!available.has(path)) picked.delete(path);
+  const grid = docView==='grid', per = grid ? 20 : 24;
+  const max = Math.max(1, Math.ceil(all.length/per));
+  num = Math.min(max, Math.max(1,num));
+  shown = all.slice((num-1)*per,num*per);
+  function row(f,i) {
+    const flag = f.dir ? ['failed','risk','pending'].find(k=>f[k]) : state(f);
+    const label = {failed:'处理失败',risk:'需回查',pending:'待处理'}[flag];
+    const badge = label ? chip((f.dir ? f[flag]+' ' : '') + (f.media && flag==='pending'
+      ? (f.visual ? frameState(f) : speechState(f)) || label : label),flag==='pending'?'neutral':'amber') : '';
+    const name = `<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>`;
+    const glyph = I(f.dir?'folder':isImg(f)?'image':f.media?'files':'file-text','sm');
+    const info = f.dir ? f.count+' 份资料' : bytes(f.size);
+    const location = filtering && !f.dir ? `<small class="clip">${esc(docParent(f.path))}</small>` : '';
+    const body = grid ? (f.dir ? `<span class="dmFolder">${glyph}</span>` : thumb(f)) +
+      name+location+`<small>${info}</small>`+badge :
+      `<span class="dmGlyph">${glyph}</span><span class="grow">${name}${location}</span>${badge}<small class="dmSize">${info}</small>`;
+    return `<div class="dmRow ${grid?'tileWrap':'docrowWrap'}" data-index="${i}" draggable="true">
+      <input class="dmPick" type="checkbox" aria-label="选择 ${esc(f.name)}" value="${esc(f.path)}">
+      <button type="button" class="${grid?'tile panel':'docrow'}" data-do="${f.dir?'cd':f.media?'mediaList':'open'}"
+        ${keyAttr(f.path)} data-id="${esc(f.id)}">${body}</button>
+      <div class="${grid?'tileOps':'docOps'}">${btn('docMenu','','ellipsis-vertical','icon','aria-label="更多操作"')}</div>
+    </div>`;
+  }
+  mainTarget().innerHTML = `<section class="dm">
+    <div class="dmTop"><div class="crumbs">${crumbs.join('<span class="sep">/</span>')}</div>
+      <div class="line">${dirPath ? btn('newSubdir','新建','folder-plus','white','title="新建文件夹"') : ''}
+      ${dirPath ? btn('import','导入资料','upload','green',keyAttr(dirPath)) : btn('importHub','导入资料','upload','green')}
+      ${btn('docMore','','ellipsis-vertical','icon','aria-label="目录操作"')}</div></div>
+    <div class="dmBar" id="dmTools">
+      <select id="docState" aria-label="筛选状态">${opts([['','全部状态'],['pending','待处理'],['risk','需回查'],['failed','处理失败'],['ready','已就绪']],docStatus)}</select>
+      <select id="docSort" aria-label="排序">${opts([['name','按名称'],['mtime','最近修改'],['size','从大到小']],docSort)}</select>
+      ${filtering ? btn('clearDocs','清除筛选','x','link') : ''}
+      <div class="toggle">${['list','grid'].map((v,i)=>btn('docView','',i?'grid-2x2':'list',docView===v?'sel':'',keyAttr(v)+' aria-label="'+(i?'网格':'列表')+'"')).join('')}</div>
+    </div>
+    <div class="dmBar" id="dmBatch" hidden></div>
+    <div id="filelist">${all.length ? `<div class="${grid?'filegrid':'panel doclist'}">${shown.map(row).join('')}</div>` :
+    empty('inbox', filtering?'没有匹配的资料':'当前目录暂无资料',filtering?'清除筛选后可查看全部内容':dirPath?'拖入文件或文件夹即可导入':'点击左侧 ＋ 新建知识库')}</div>
+    ${max>1 ? `<div class="pager"><small>共 ${all.length} 项</small>${btn('prev','','chevron-left','white',num===1?'disabled':'')} ${num} / ${max} ${btn('next','','chevron-right','white',num===max?'disabled':'')}</div>` : ''}
+    </section>`;
+  $('#docState').onchange = e => { docStatus=e.target.value; num=1; docs(); };
+  $('#docSort').onchange = e => { docSort=e.target.value; num=1; docs(); };
+  bindDocRows();
+  syncSelection();
+  if (grid) thumbnails();
 }
 
+function syncSelection() {
+  const count = picked.size;
+  $('#dmTools').hidden = !!count;
+  const bar = $('#dmBatch');
+  bar.hidden = !count;
+  $('.dm').classList.toggle('choosing',!!count);
+  for (const box of $$('.dmPick')) {
+    box.checked = picked.has(box.value);
+    box.parentElement.classList.toggle('chosen',box.checked);
+  }
+  if (!count) return;
+  bar.innerHTML = `<label class="line"><input id="dmAll" type="checkbox" aria-label="本页全选">已选 ${count} 项</label>
+    ${btn('dmMove','移动','folder-input','link')+btn('dmCopy','复制','copy','link')+btn('dmDelete','删除','trash','link')}
+    ${btn('dmCancel','','x','icon','aria-label="取消选择"')}`;
+  const all = $('#dmAll');
+  all.checked = shown.every(f=>picked.has(f.path));
+  all.indeterminate = !all.checked && shown.some(f=>picked.has(f.path));
+  all.onchange = () => selectPage(all.checked);
+}
+function selectPage(on) {
+  for (const f of shown) on ? picked.add(f.path) : picked.delete(f.path);
+  syncSelection();
+}
+function pickRow(i, range) {
+  if (range && lastPick>=0) {
+    for (let j=Math.min(lastPick,i);j<=Math.max(lastPick,i);j++) picked.add(shown[j].path);
+  } else {
+    const path = shown[i].path;
+    if (picked.has(path)) picked.delete(path); else picked.add(path);
+    lastPick=i;
+  }
+  syncSelection();
+}
+
+function hideMenu() { $('#dmPopup')?.remove(); }
+function popupMenu(anchor, point, fill, editing=false) {
+  hideMenu();
+  const menu=document.createElement('div');
+  menu.id='dmPopup';
+
+  menu.className='panel';
+  function add(text,icon,run) {
+    const b=document.createElement('button');
+    b.type='button';
+    b.innerHTML=(icon ? I(icon,'sm') : '')+text;
+    if(icon==='trash') b.className='dmDanger';
+    b.onclick=()=>{ hideMenu(); Promise.resolve().then(run).catch(fail); };
+    menu.append(b);
+  }
+  fill(add);
+  if (!menu.childElementCount) return;
+  if (editing) {
+    // Keep the input selection, including in a modal or an inline rename.
+    menu.onmousedown=e=>e.preventDefault();
+    menu.setAttribute('popover','manual');
+    menu.style.cssText='margin:0;inset:auto';
+  }
+  (dlg.open ? dlg : document.body).append(menu);
+  if (editing) menu.showPopover();
+  const r=anchor.getBoundingClientRect();
+  const x=point?.clientX ?? r.right-menu.offsetWidth;
+  const y=point?.clientY ?? r.bottom+4;
+  menu.style.left=Math.max(6,Math.min(x,innerWidth-menu.offsetWidth-8))+'px';
+  menu.style.top=Math.max(6,Math.min(y,innerHeight-menu.offsetHeight-8))+'px';
+  if (!editing) menu.firstChild.focus({preventScroll:true});
+}
+
+function docMenu(anchor, item, point) {
+  popupMenu(anchor,point,add=>{
+    const path=item?.path ?? dirPath;
+    const sidebar=anchor.closest('.wbSide');
+    if (sidebar) add('导入资料','upload',()=>importBox(path));
+    add(item?.dir||!item?'打开目录':'打开所在目录','folder-open',()=>docApi('open',{path}));
+    if (!item && current) add('章节目录','list-tree',()=>act({dataset:{do:'sections'}}));
+    if (path) {
+      add('重命名','pencil',()=>renameDoc(path,sidebar ? anchor : null));
+      if (item && !sidebar) {
+        add('移动到…','folder-input',()=>operate('move',[path]));
+        add('复制到…','copy',()=>operate('copy',[path]));
+      }
+      if (!sidebar) add(!docParent(path) && (item?.dir||!item)?'删除知识库':'移入回收站','trash',()=>operate('delete',[path]));
+    }
+  });
+}
+
+function editMenu(input,point) {
+  const selected=input.selectionStart!==input.selectionEnd;
+  popupMenu(input,point,add=>{
+    if(selected && input.type!=='password') {
+      if(!input.readOnly) add('剪切','',()=>document.execCommand('cut'));
+      add('复制','copy',()=>document.execCommand('copy'));
+    }
+    if(!input.readOnly) add('粘贴','',async()=>{
+      try {
+        const text=await navigator.clipboard.readText();
+        if(input.isConnected && document.activeElement===input && text &&
+           !document.execCommand('insertText',false,text)) say('请按 Ctrl+V 粘贴');
+      } catch { say('请按 Ctrl+V 粘贴'); }
+    });
+    if(input.value) add('全选','',()=>input.select());
+  },true);
+}
+
+// The console runs inside Edge. Suppress browser page commands on every view.
+window.addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  const target=e.target;
+  if(!(target instanceof Element) || target.closest('#dmPopup')) return;
+  hideMenu();
+  const input=target.closest('input, textarea');
+  if(input) {
+    if(!input.disabled && input.selectionStart!==null) editMenu(input,e);
+    return;
+  }
+  const course=target.closest('#dmCourses [data-wb-course]');
+  if(course) return docMenu(course,{dir:true,path:course.dataset.wbCourse},e);
+  const row=target.closest('.dmRow');
+  if(row) return docMenu(row.querySelector('[data-do=docMenu]'),shown[Number(row.dataset.index)],e);
+  const selection=window.getSelection();
+  if(selection && !selection.isCollapsed && selection.containsNode(target,true)) {
+    const text=selection.toString();
+    popupMenu(target,e,add=>add('复制','copy',()=>navigator.clipboard.writeText(text)),true);
+  }
+},true);
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && $('#dmPopup')) {
+    e.preventDefault();
+    e.stopPropagation();
+    hideMenu();
+  }
+},true);
+document.addEventListener('scroll',hideMenu,true);
+document.addEventListener('pointerdown',e=>{ if(!e.target.closest('#dmPopup')) hideMenu(); });
+document.addEventListener('dragend',()=>{dragged=null;});
+document.addEventListener('focusin',e=>{ if(!e.target.closest('#dmPopup')) hideMenu(); });
+window.addEventListener('blur',hideMenu);
+window.addEventListener('resize',hideMenu);
+
+async function finishDoc(op, paths, extra={}) {
+  const result=await docApi(op,{paths,...extra});
+  if (op==='rename' && dirPath.startsWith(paths[0]+'/')) dirPath=result.destination+dirPath.slice(paths[0].length);
+  if (op!=='copy' && paths.includes(dirPath)) dirPath=op==='rename'?result.destination:docParent(dirPath);
+  picked.clear();
+  if (dlg.open) dlg.close();
+  await refresh(true);
+  say({move:'已移动',copy:'已复制',rename:'已重命名',delete:'已移入 Windows 回收站'}[op]);
+}
+function renameDoc(path, anchor = null) {
+  const row=$$('.dmPick').find(b=>b.value===path)?.parentElement;
+  const target=anchor || row?.querySelector('button[data-do]') || $('.dmTop .crumb:last-child');
+  const field=document.createElement('input');
+  field.id='dmName';
+  field.value=docName(path);
+  field.maxLength=180;
+  field.setAttribute('aria-label','新名称');
+  target.replaceWith(field);
+  field.focus();
+  const dot=field.value.lastIndexOf('.');
+  field.setSelectionRange(0,dot>0&&!D.dirs.includes(path)?dot:field.value.length);
+  field.onblur=()=>{if (!field.disabled) field.replaceWith(target);};
+  field.onkeydown=async e=>{
+    if(e.isComposing) return;
+    if(e.key==='Escape') return field.blur();
+    if(e.key!=='Enter') return;
+    const name=field.value.trim();
+    if(!name || name===docName(path)) return field.blur();
+    field.disabled=true;
+    try { await finishDoc('rename',[path],{name}); }
+    catch(err){field.disabled=false;field.focus();fail(err);}
+  };
+}
+async function operate(op,paths=[...picked]) {
+  if (!paths.length) return;
+  const title={delete:'移入 Windows 回收站',move:'移动到',copy:'复制到'}[op];
+  let body=`<p class="clip" title="${esc(paths.join('\n'))}">${esc(paths.length===1?paths[0]:'已选择 '+paths.length+' 项')}</p>`;
+  let extra={};
+  if(op==='delete'){
+    const info=await docApi('preview',{paths});
+    extra.stamp=info.stamp;
+    if(info.references) body+='<p class="notice warn gap">全量分析记录引用了其中 '+info.references+' 份资料。记录将保留，恢复原件前无法回查。</p>';
+    body+=`<p class="notice warn gap">共 ${info.count} 个文件，${bytes(info.size)}。将一并移除目录内的附件及关联字幕。</p>`;
+  }else{
+    const targets=D.dirs.filter(d=>paths.every(p=>d!==p&&!d.startsWith(p+'/')&&docParent(p)!==d));
+    if(paths.every(p=>D.dirs.includes(p)&&docParent(p))) targets.unshift('');
+    if(!targets.length) return say('请先创建其他目标目录');
+    body+=`<select class="gap" id="dmTarget" aria-label="目标目录">${opts(targets.map(d=>[d,d||'全部资料（转为知识库）']),targets[0])}</select>`;
+  }
+  modal(title,body,btn('close','取消')+btn('dmApply',op==='delete'?'确认移入':'确定','',op==='delete'?'danger':'green'));
+  dlg.task={dmApply:()=>finishDoc(op,paths,op==='delete'?extra:{target:$('#dmTarget').value})};
+}
+
+async function droppedFiles(transfer) {
+  const entries=Array.from(transfer.items || [],i=>i.webkitGetAsEntry?.()).filter(Boolean);
+  if (!entries.some(e=>e.isDirectory)) return [...transfer.files];
+  const list=[];
+  async function visit(entry) {
+    if(entry.isFile) {
+      const file=await new Promise((ok,err)=>entry.file(ok,err));
+      Object.defineProperty(file,'webkitRelativePath',{value:entry.fullPath.slice(1)});
+      list.push(file);
+    } else {
+      const reader=entry.createReader();
+      while(true){
+        const children=await new Promise((ok,err)=>reader.readEntries(ok,err));
+        if(!children.length) break;
+        for(const child of children) await visit(child);
+      }
+    }
+  }
+  for(const entry of entries) await visit(entry);
+  return list;
+}
+function bindDrop(zone,target) {
+  zone.ondragover=e=>{e.preventDefault();e.stopPropagation();zone.classList.add('over');};
+  zone.ondragleave=e=>{if(!zone.contains(e.relatedTarget))zone.classList.remove('over');};
+  zone.ondrop=async e=>{
+    e.preventDefault(); e.stopPropagation(); zone.classList.remove('over');
+    try {
+      if(dragged) {
+        const paths=dragged; dragged=null;
+        if(paths.every(p=>docParent(p)===target))return;
+        await finishDoc('move',paths,{target});
+      } else await upload(await droppedFiles(e.dataTransfer),target);
+    }catch(err){fail(err);}
+  };
+}
+function bindDocRows() {
+  if(dirPath) bindDrop($('#filelist'),dirPath);
+  for(const row of $$('.dmRow')){
+    const i=Number(row.dataset.index), item=shown[i];
+    row.onclick=e=>{
+      if(e.target.closest('[data-do=docMenu]'))return;
+      if(e.target.closest('input:not(.dmPick)'))return;
+      if(e.target.matches('.dmPick')||e.ctrlKey||e.shiftKey||picked.size){
+        e.stopPropagation(); pickRow(i,e.shiftKey);
+      }
+    };
+    row.ondragstart=e=>{
+      dragged=picked.has(item.path)?[...picked]:[item.path];
+      e.dataTransfer.setData('text/plain',item.path);
+      e.dataTransfer.effectAllowed='move';
+    };
+    row.ondragend=()=>{ dragged=null; };
+    if(item.dir)bindDrop(row,item.path);
+  }
+}
+document.addEventListener('keydown',e=>{
+  if(view!=='docs'||dlg.open||e.isComposing||$('.drawer.open')) return;
+  if(e.target.closest('input:not(.dmPick),textarea,select'))return;
+  if(e.key==='Escape'){
+    if(picked.size){picked.clear();syncSelection();}
+    else if(docSearch||docStatus)selectCourse(dirPath);
+  }
+  if(e.ctrlKey&&e.key.toLowerCase()==='a'){e.preventDefault();selectPage(true);}
+  if(e.key==='F2'&&picked.size===1){e.preventDefault();renameDoc([...picked][0]);}
+  if(e.key==='Delete'&&picked.size){e.preventDefault();operate('delete').catch(fail);}
+});
+
+
 function selectCourse(k) {
+  picked.clear();
   current = k;
   dirPath = k;
   docSearch = '';
@@ -888,57 +1112,6 @@ function collectSubdirs(shelfKey) {
   return [...set].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
 }
 
-function openMoveFileModal(relPath) {
-  const ls = shelves();
-  if (!ls.length) return say('请先创建知识库');
-  const parts = relPath.split('/');
-  const curShelf = ls.some(([k]) => k === parts[0]) ? parts[0] : ls[0][0];
-  const curSub = parts.length > 2 ? parts.slice(1, -1).join('/') : '';
-  const curName = parts.at(-1) || '';
-  const renderDatalist = sk => collectSubdirs(sk).map(s => `<option value="${esc(s)}">`).join('');
-  modal(
-    '移动 / 重命名文件',
-    `<div class="sub path">原位置：${esc(relPath)}</div>
-     <label for="mvShelf">目标知识库</label>
-     <select id="mvShelf">${opts(ls, curShelf)}</select>
-     <label for="mvSub">目标子目录（可选，留空放知识库根目录；输入新名称会自动创建）</label>
-     <input id="mvSub" list="mvSubList" value="${esc(curSub)}" placeholder="例如：第一章 或 课件/第二周">
-     <datalist id="mvSubList">${renderDatalist(curShelf)}</datalist>
-     <label for="mvName">文件名</label>
-     <input id="mvName" value="${esc(curName)}" maxlength="180">
-     <p class="sub gap">移动后会自动同步数据库索引，保留已完成的文字与视觉核验结果，无需重新处理。</p>`,
-    btn('close', '取消') + btn('doMoveFile', '确认移动', 'folder-input', 'green')
-  );
-  $('#mvShelf').onchange = e => { $('#mvSubList').innerHTML = renderDatalist(e.target.value); };
-  dlg.task = {
-    doMoveFile: async () => {
-      const r = await api('moveFile', { path: relPath, shelf: $('#mvShelf').value, subfolder: $('#mvSub').value.trim(), new_name: $('#mvName').value.trim() });
-      dlg.close();
-      await refresh(true);
-      say('已移动到 ' + r.path);
-    },
-  };
-}
-
-function openDeleteFileModal(relPath) {
-  const name = relPath.split('/').at(-1) || relPath;
-  modal(
-    '删除文件',
-    `<p>确定要删除 <b>${esc(name)}</b> 吗？</p>
-     <p class="sub path gap">${esc(relPath)}</p>
-     <div class="notice warn gap">文件将移入 <b>Windows 回收站</b>（误删可随时还原），同时自动清理该文件在知识库中的索引记录。若为音视频，同名外挂字幕也会一并移入回收站。</div>`,
-    btn('close', '取消') + btn('doDeleteFile', '移入回收站', 'trash', 'danger')
-  );
-  dlg.task = {
-    doDeleteFile: async () => {
-      await api('deleteFile', { path: relPath });
-      dlg.close();
-      await refresh(true);
-      say('已移入回收站：' + name);
-    },
-  };
-}
-
 async function openMcpSetupModal(tab = 'dsh') {
   const cfg = await api('mcpConfig');
   const profOpts = [['', '全局生效（cordis.patch.yml · 推荐）'], ...(cfg.dsh_profiles || []).map(p => [p, `仅 ${p} profile（profiles/${p}/cordis.patch.yml）`])];
@@ -1035,6 +1208,7 @@ function openNewSubdirModal() {
     btn('close', '取消') + btn('doMkdir', '创建', 'folder-plus', 'green')
   );
   $('#subDirName').focus();
+  $('#subDirName').onkeydown=e=>{ if(e.key==='Enter'&&!e.isComposing) $('[data-do=doMkdir]').click(); };
   dlg.task = {
     doMkdir: async () => {
       const r = await api('mkdir', { parent: dirPath, name: $('#subDirName').value.trim() });
@@ -1315,7 +1489,7 @@ async function act(el) {
       $('#guideCard')?.remove();
       return say('已收起初次使用提醒，随时可点右上角「使用指引」重新查看');
     }
-    case 'go': if (dlg.open) dlg.close(); return go(v);
+    case 'go': if (dlg.open) dlg.close(); return v==='docs' ? selectCourse('') : go(v);
     case 'refresh': return refresh(true);
     case 'index': return modal('立即处理', '<p>手动处理会立即归档投递箱资料、建立索引、转写音视频、识别关键帧、提取结构、独立复查并补标文字颜色，可能长时间占用 GPU。此次不等待接电、空闲和低负载。可随时暂停。</p>', btn('close', '取消') + btn('manual', '立即处理', 'play', 'green'));
     case 'manual': manual = await api('index'); dlg.close(); go('home'); return;
@@ -1414,7 +1588,7 @@ async function act(el) {
       return;
     }
     case 'collection': return selectCourse(k);
-    case 'cd': dirPath = k || ''; docSearch = ''; num = 1; docs(); window.scrollTo(0, 0); return;
+    case 'cd': return selectCourse(k || '');
     case 'docView': docView = k; num = 1; docs(); return;
     case 'pickStyle': if (styleDraft) { styleDraft[k] = v; stylePage(); } return;
     case 'toggleAddon': if (styleDraft) { const i = styleDraft.addons.indexOf(k); if (i >= 0) styleDraft.addons.splice(i, 1); else styleDraft.addons.push(k); stylePage(); } return;
@@ -1476,11 +1650,17 @@ async function act(el) {
     }
     case 'prev': case 'next': num += a === 'prev' ? -1 : 1; docs(); window.scrollTo(0, 0); return;
     case 'editFile': return fileEditor(files.get(id), h);
-    case 'moveFileModal': return openMoveFileModal(k);
-    case 'deleteFileModal': return openDeleteFileModal(k);
+    case 'docMenu': return docMenu(el,shown[Number(el.closest('.dmRow').dataset.index)]);
+    case 'docMore': return docMenu(el);
+    case 'dmMove': return operate('move');
+    case 'dmCopy': return operate('copy');
+    case 'dmDelete': return operate('delete');
+    case 'dmCancel': picked.clear(); return syncSelection();
+    case 'clearDocs': return selectCourse(dirPath);
     case 'newSubdir': return openNewSubdirModal();
     case 'mcpSetup': return openMcpSetupModal();
-    case 'open': case 'pageBack': case 'pageNext': case 'extract': return openDoc(id, Number(n) || 1, a === 'extract');
+    case 'pageBack': case 'pageNext': return (view==='docs'?window.fullPreview:openDoc)(id,Number(n)||1);
+    case 'open': case 'extract': return openDoc(id, Number(n) || 1, a === 'extract');
     case 'pause': case 'resume': await api('monitor', { pause: a === 'pause' }); await refresh(true); return say(a === 'pause' ? '已请求暂停' : '已恢复自动模式');
     case 'saveConfig': {
       const data = {};
@@ -1526,7 +1706,7 @@ async function poll() {
     if (done) say(manual.message);
     if (dlDone) say('后台模型下载完成');
     const sig = p.signature.join();
-    if (!dlg.open && !document.hidden && !busy && document.activeElement?.tagName !== 'SELECT' && (done || lastSig !== sig || p.files !== files.size || p.chunks !== D.chunks)) {
+    if (!dlg.open && !document.hidden && !busy && !$('#dmPopup, #dmName') && !(view==='docs' && ($('.drawer.open') || dragged)) && !document.activeElement?.matches('select,#wbQ') && (done || lastSig !== sig || p.files !== files.size || p.chunks !== D.chunks)) {
       const old = C().log[0]?.seq;
       await refresh();
       if (C().log[0] && old !== C().log[0].seq) say('已归档到 ' + C().log[0].dst);
@@ -1564,6 +1744,6 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !dlg.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
     e.preventDefault();
     if (view !== 'docs') go('docs');
-    setTimeout(() => $('#docQ')?.focus(), 20);
+    setTimeout(() => $('#wbQ')?.focus(), 20);
   }
 });

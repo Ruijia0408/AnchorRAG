@@ -589,12 +589,18 @@ def overview() -> dict:
     import library3
 
     data = listing()
+    dashboard = catalog.dashboard(data)
+    for item in dashboard['media']:
+        try:
+            item['mtime'] = int((DOC / item['path']).stat().st_mtime)
+        except OSError:
+            item['mtime'] = 0
     prof = localvision.hardware_profile()
     return {
         'version': APP_VERSION,
         'update': update_snapshot(),
         'dirs': _list_subdirs(),
-        'catalog': catalog.dashboard(data),
+        'catalog': dashboard,
         'model': localvision.configured_model(),
         'model_active': localvision.default_model(),
         'profile': prof,
@@ -974,7 +980,8 @@ def _send_to_recycle_bin(path: Path) -> None:
 
     op = SHFILEOPSTRUCTW()
     op.wFunc = 3  # FO_DELETE
-    op.pFrom = str(path.resolve()) + '\0\0'
+    paths = path if isinstance(path, list) else [path]
+    op.pFrom = '\0'.join(str(p.resolve()) for p in paths) + '\0\0'
     op.fFlags = 0x0040 | 0x0010 | 0x0004 | 0x0400  # FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
     rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if rc != 0 or op.fAnyOperationsAborted:
@@ -986,7 +993,7 @@ def _clean_rel_parts(raw: str) -> list[str]:
     if len(parts) > 12:
         raise ValueError('目录层级过深')
     for part in parts:
-        if part in ('.', '..') or part.endswith('.') or _RE_BAD_SEG.search(part) or os.path.isreserved(part):
+        if part in ('.', '..') or part.endswith('.') or _RE_BAD_SEG.search(part) or catalog.reserved(part):
             raise ValueError(f'目录或文件名无效：{part}')
     return parts
 
@@ -1004,64 +1011,6 @@ def _handle_mkdir(d: dict) -> dict:
     target.mkdir(parents=True, exist_ok=False)
     snapshots.clear()
     return {'ok': True, 'path': catalog.rel(target)}
-
-
-def _handle_move_file(d: dict) -> dict:
-    import source
-
-    src_rel = str(d.get('path') or '').strip()
-    if not src_rel:
-        raise ValueError('缺少原文件路径')
-    src = catalog.safe(DOC / src_rel)
-    if not src.is_file():
-        raise ValueError('原文件不存在或已移动')
-    shelf_key = str(d.get('shelf') or '').strip()
-    if not shelf_key or shelf_key not in catalog.shelves():
-        raise ValueError('请选择有效的目标知识库')
-    sub_parts = _clean_rel_parts(str(d.get('subfolder') or ''))
-    new_name = str(d.get('new_name') or src.name).strip()
-    if not new_name or '/' in new_name or '\\' in new_name or new_name in ('.', '..') or new_name.endswith('.') or _RE_BAD_SEG.search(new_name) or os.path.isreserved(new_name):
-        raise ValueError('请输入有效的文件名')
-    if src.suffix and not new_name.lower().endswith(src.suffix.lower()):
-        new_name += src.suffix
-    dest = catalog.safe(DOC.joinpath(shelf_key, *sub_parts, new_name))
-    if dest == src:
-        raise ValueError('目标路径与原位置相同')
-    if dest.exists():
-        raise ValueError('目标位置已存在同名文件，未覆盖')
-
-    with LOCK, catalog.connection() as c:
-        h = source.key(src)
-        catalog.move(c, src, dest, h, '手动移动', '在资料管理中移动或重命名')
-        catalog.reconcile(c)
-        snapshots.clear()
-        inventory(True)
-    return {'ok': True, 'path': catalog.rel(dest)}
-
-
-def _handle_delete_file(d: dict) -> dict:
-    src_rel = str(d.get('path') or '').strip()
-    if not src_rel:
-        raise ValueError('缺少待删除文件路径')
-    src = catalog.safe(DOC / src_rel)
-    if not src.is_file():
-        raise ValueError('文件不存在或已删除')
-
-    with LOCK:
-        sides = catalog.speech.sidecars(src) if src.suffix.lower() in catalog.MEDIA else []
-        _send_to_recycle_bin(src)
-        for q in sides:
-            if q.is_file():
-                try:
-                    _send_to_recycle_bin(q)
-                except OSError:
-                    pass
-        if DB_PATH.exists():
-            with open_db(DB_PATH, timeout=15.0) as c:
-                catalog.reconcile(c)
-        snapshots.clear()
-        inventory(True)
-    return {'ok': True, 'deleted': src_rel}
 
 
 def _handle_mcp_config() -> dict:
@@ -1089,6 +1038,15 @@ def _handle_install_client(d: dict) -> dict:
 
 
 def dispatch(action: str, d: dict):
+    if action == 'documents':
+        import documents
+        if d.get('op') == 'open':
+            return documents.manage(d, _send_to_recycle_bin)
+        with LOCK, IMPORT_LOCK, documents.exclusive():
+            try:
+                return documents.manage(d, _send_to_recycle_bin)
+            finally:
+                snapshots.clear()
     if action in ('diagnose', 'exportDiagnostics', 'backups', 'backupMode', 'backupNow', 'restoreCopy'):
         return maintenance_action(action, d)
     if action == 'resetSettings':
@@ -1202,10 +1160,6 @@ def dispatch(action: str, d: dict):
         return {'ok': True}
     if action == 'mkdir':
         return _handle_mkdir(d)
-    if action == 'moveFile':
-        return _handle_move_file(d)
-    if action == 'deleteFile':
-        return _handle_delete_file(d)
     if action == 'mcpConfig':
         return _handle_mcp_config()
     if action == 'installDsh':
@@ -1219,7 +1173,7 @@ def ingest(handler, name: str, size: int) -> dict:
     import source
 
     parts = urllib.parse.unquote(name).split('/')
-    if len(parts) > 24 or any(not x.strip() or x != x.strip() or x.endswith('.') or _RE_BAD_SEG.search(x) or os.path.isreserved(x) for x in parts):
+    if len(parts) > 24 or any(not x.strip() or x != x.strip() or x.endswith('.') or _RE_BAD_SEG.search(x) or catalog.reserved(x) for x in parts):
         raise ValueError('请使用有效文件名')
     p = DOC.joinpath(*parts)
     catalog.safe(p)

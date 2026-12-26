@@ -107,9 +107,18 @@
         ? `<div class="outline gap"><div class="between"><b>本地结构大纲</b>${status}</div><div class="tree">${esc(o.body)}</div></div>`
         : d.text ? `<div class="outline gap"><b>提取正文</b><div class="tree">${esc(d.text)}</div></div>` : '<p class="sub gap">当前页暂无已提取文本</p>';
       const pager = pages > 1
-        ? `<div class="line"><button type="button" class="white" id="drPrev" ${pg <= 1 ? 'disabled' : ''}>${I('chevron-left', 'sm')}</button><small class="num">${pg} / ${pages}</small><button type="button" class="white" id="drNext" ${pg >= pages ? 'disabled' : ''}>${I('chevron-right', 'sm')}</button></div>`
+        ? `<div class="line"><button type="button" class="white" id="drPrev" ${pg <= 1 ? 'disabled' : ''}>${I('chevron-left', 'sm')}</button><small class="num">${view==='docs' ? `<input id="drPage" aria-label="跳转页码" type="number" min="1" max="${pages}" value="${pg}">` : pg} / ${pages}</small><button type="button" class="white" id="drNext" ${pg >= pages ? 'disabled' : ''}>${I('chevron-right', 'sm')}</button></div>`
         : `<small class="sub">${bytes(f.size)}</small>`;
       openDrawer(f.name, `<p class="sub" style="margin-bottom:10px">${esc(f.path)}</p>${imgHtml}${textBody}`, `${pager}<div class="line"><button type="button" class="light" id="drModal">完整视图</button></div>`);
+      const jump=$('#drPage');
+      if(jump) {
+        jump.onkeydown=e=>{ if(e.key==='Enter') jump.blur(); };
+        jump.onchange=()=>{
+          const next=Math.max(1,Math.min(pages,parseInt(jump.value,10)||pg));
+          jump.value=next;
+          if(next!==pg) openDocDrawer(id,next);
+        };
+      }
       if ($('#drPrev')) $('#drPrev').onclick = () => openDocDrawer(id, pg - 1);
       if ($('#drNext')) $('#drNext').onclick = () => openDocDrawer(id, pg + 1);
       $('#drModal').onclick = () => { closeDrawer(); baseOpenDoc(id, pg, false); };
@@ -157,10 +166,13 @@
         <div class="wbSearch">${I('search', 'sm')}<input id="wbQ" placeholder="搜索资料 (/)" value="${esc(docSearch)}"></div>
         <div class="wbNav">
           <button type="button" class="wbItem ${k === 'home' ? 'on' : ''}" data-do="go" data-v="home">${I('layout-dashboard', 'sm')}总览</button>
-          <button type="button" class="wbItem ${k === 'docs' && !dirPath ? 'on' : ''}" data-wb-course="">${I('library-big', 'sm')}全部资料<span class="wbCnt">${D.files.length + C().media.length}</span></button>
+          <div class="dmNav ${k==='docs' && !dirPath?'active':''}">
+            <button id="dmFold" type="button" aria-controls="dmCourses" aria-expanded="true" aria-label="展开或折叠课程">${I('chevron-down','sm')}</button>
+            <button type="button" data-wb-course="">资料管理</button>
+            <button type="button" data-do="new" aria-label="新建知识库" title="新建知识库">${I('plus','sm')}</button>
+          </div>
+          <div id="dmCourses" class="wbNav">${sideCourses}</div>
         </div>
-        <div class="between wbSec"><span>课程知识库</span><button type="button" class="link" style="padding:2px 6px;font-size:11.5px" data-do="new">+ 新建</button></div>
-        <div class="wbNav">${sideCourses || '<small style="padding:6px 10px">暂无知识库</small>'}</div>
         <div class="wbFoot">
           <div id="wbUpdateSlot"></div>
           <div id="wbDlSlot"></div>
@@ -180,25 +192,30 @@
     </div>`;
 
     $('#themeToggleBtn').onclick = () => applyTheme(theme === 'dark' ? 'light' : 'dark');
-    for (const b of panel.querySelectorAll('[data-wb-course]')) {
-      b.onclick = () => { dirPath = b.dataset.wbCourse; current = dirPath; docSearch = ''; num = 1; go('docs'); };
+    const fold=$('#dmFold');
+    function setFold(closed) {
+      $('#dmCourses').hidden=closed;
+      fold.setAttribute('aria-expanded',String(!closed));
     }
-    for (const b of panel.querySelectorAll('[data-drop-course]')) {
-      b.ondragover = e => { e.preventDefault(); b.classList.add('over'); };
-      b.ondragleave = () => b.classList.remove('over');
-      b.ondrop = e => { e.preventDefault(); b.classList.remove('over'); upload([...e.dataTransfer.files], b.dataset.dropCourse).catch(fail); };
+    setFold(localStorage.getItem('dmCollapsed')==='1');
+    fold.onclick=()=>{
+      setFold(!$('#dmCourses').hidden);
+      localStorage.setItem('dmCollapsed',$('#dmCourses').hidden?'1':'0');
+    };
+    for(const b of panel.querySelectorAll('[data-wb-course]')) {
+      b.onclick=()=>selectCourse(b.dataset.wbCourse);
+      if(b.dataset.wbCourse) bindDrop(b,b.dataset.wbCourse);
     }
-    const wbQ = $('#wbQ');
-    wbQ.onkeydown = e => {
-      if (e.key === 'Enter') {
-        docSearch = wbQ.value.trim();
-        if (view !== 'docs') go('docs');
-        else { $('#docQ').value = docSearch; $('#docQ').dispatchEvent(new Event('input')); }
-      }
-      if (e.key === 'Escape') {
-        wbQ.value = '';
-        docSearch = '';
-        if (view === 'docs') { $('#docQ').value = ''; $('#docQ').dispatchEvent(new Event('input')); }
+    const wbQ=$('#wbQ');
+    if(k==='docs') wbQ.placeholder='搜索全部资料 (/)';
+    wbQ.onkeydown=e=>{
+      if(e.isComposing) return;
+      if(e.key==='Enter'){
+        docSearch=wbQ.value.trim();
+        docStatus='';dirPath='';num=1; picked.clear(); go('docs');
+      }else if(e.key==='Escape'){
+        wbQ.value='';docSearch='';docStatus='';num=1;
+        if(view==='docs') selectCourse(dirPath);
       }
     };
 
@@ -206,23 +223,20 @@
     renderInto(host, k);
     window.syncDlBar();
     window.syncUpdateBar();
-    if (k === 'docs' && dirPath) {
-      const topBtn = host.querySelector('[data-do="styleFor"]');
-      if (topBtn) {
-        topBtn.dataset.do = 'quickCmdDrawer';
-        topBtn.innerHTML = I('notebook-pen', 'sm') + '快捷指令';
-      }
-    }
   }
 
   const baseOpenDoc = window.openDoc;
   window.go = function (k) {
     ensureDrawer();
+    hideMenu();
+    if(view==='docs' && k!=='docs') { picked.clear(); docSearch=docStatus=''; }
+    if(view==='docs' && drawerEl?.classList.contains('open')) closeDrawer();
     view = k;
     rev++;
     window.scrollTo(0, 0);
     renderWorkbench(k);
   };
+  window.fullPreview = baseOpenDoc;
   window.openDoc = function (id, page = 1, forceModal = false) {
     if (forceModal) return baseOpenDoc(id, page, true);
     return openDocDrawer(id, page);
