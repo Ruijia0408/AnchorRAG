@@ -100,3 +100,32 @@ class DocumentManager(unittest.TestCase):
         result = self.do('rename', paths=self.names[:1], name='新标题')
         self.assertEqual(result['destination'], '数学/第一章/新标题.md')
         self.assertTrue((self.docs / result['destination']).exists())
+
+    def test_undo_multi_folder_move_and_collision(self):
+        second = self.docs / '数学/定义.txt'
+        (self.docs / self.names[1]).rename(second)
+        paths = [self.names[0], '数学/定义.txt']
+        token = self.do('move', paths=paths, target='复习', newFolder='考前')['undo']
+        second.write_text('new', encoding='utf8')
+        with self.assertRaises(ValueError):
+            self.do('undoMove', token=token)
+        self.assertEqual(second.read_text('utf8'), 'new')
+        second.unlink()
+        self.do('undoMove', token=token)
+        self.assertTrue(all((self.docs / path).exists() for path in paths))
+        with self.assertRaises(ValueError):
+            self.do('undoMove', token=token)
+
+    def test_changed_file_and_nested_target(self):
+        with self.assertRaises(ValueError):
+            self.do('move', paths=['数学'], target='数学', newFolder='子目录')
+        result = self.do('rename', paths=self.names[:1], name='更名')
+        (self.docs / result['destination']).write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, '资料已变化'):
+            self.do('undoMove', token=result['undo'])
+
+    def test_large_selection(self):
+        names = ['复习/%d.md' % i for i in range(505)]
+        for name in names:
+            (self.docs / name).touch()
+        self.assertEqual(self.do('preview', paths=names)['count'], len(names))

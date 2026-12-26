@@ -93,11 +93,19 @@
   async function openDocDrawer(id, page = 1) {
     const f = files.get(id);
     if (!f) return baseOpenDoc(id, page, false);
-    drawerDoc = { id, page };
+    const request={id,page};
+    drawerDoc=request;
+    const resume=view==='docs' && !page;
+    if(resume)reader=null;
     openDrawer(f.name, `<div class="empty">${I('refresh-cw', 'lg spin')}<p class="gap">正在加载预览…</p></div>`);
     try {
-      const d = await api('info', { id, page });
-      if (!drawerDoc || drawerDoc.id !== id || drawerDoc.page !== page) return;
+      if(resume) await rememberQueue;
+      const d=resume ? await api('info',{id,resume:true}) : await readPage(id,page);
+      if(drawerDoc!==request)return;
+      if(view==='docs'){
+        if(resume || reader?.id!==id || reader.hash!==d.h)startReading(id,d);
+        rememberReading(id,d);
+      }
       const pg = d.page || page;
       const pages = d.total || 1;
       const imgHtml = d.visual ? '<img class="drawerImg" id="drawerPreviewImg" alt="正在加载原图">' : '';
@@ -124,27 +132,31 @@
       $('#drModal').onclick = () => { closeDrawer(); baseOpenDoc(id, pg, false); };
       if (d.visual) {
         const imgEl = $('#drawerPreviewImg');
-        api('image', { id, page: pg }).then(blob => {
-          if (drawerDoc?.id === id && drawerDoc?.page === page && imgEl?.isConnected) setImage(imgEl, blob);
-        }).catch(() => {});
+        readPage(id,pg,'image').then(blob=>{
+          if (drawerDoc===request && imgEl?.isConnected) setImage(imgEl, blob);
+        }).catch(err=>{
+          if(view==='docs' && drawerDoc===request && imgEl?.isConnected) imgEl.alt=err.message || '加载失败';
+        });
       }
     } catch (err) {
+      if(drawerDoc!==request)return;
       openDrawer(f.name, `<p class="error">${esc(err.message || '加载失败')}</p>`, '<button type="button" class="white" id="drFallback">改用完整弹窗打开</button>');
-      if ($('#drFallback')) $('#drFallback').onclick = () => { closeDrawer(); baseOpenDoc(id, page, false); };
+      if ($('#drFallback')) $('#drFallback').onclick = () => { closeDrawer(); baseOpenDoc(id, page||1, false); };
     }
   }
 
-  function renderInto(target, k) {
+  function renderInto(target, k, position) {
     if (k === 'home') home();
-    else if (k === 'docs') docs();
+    else if (k === 'docs') docs(position);
     else if (k === 'style') stylePage();
     else if (k === 'settings') { settings(); extras().catch(fail); }
+    if(position) return;
     target.classList.remove('viewEnter');
     void target.offsetWidth;
     target.classList.add('viewEnter');
   }
 
-  function renderWorkbench(k) {
+  function renderWorkbench(k, position) {
     const libs = shelves();
     const { pct, badge } = progressInfo();
     const reviewCount = (D.visual.risk || 0) + (D.visual.failed || 0);
@@ -211,30 +223,29 @@
     wbQ.onkeydown=e=>{
       if(e.isComposing) return;
       if(e.key==='Enter'){
-        docSearch=wbQ.value.trim();
-        docStatus='';dirPath='';num=1; picked.clear(); go('docs');
+        searchDocs(wbQ.value.trim());
       }else if(e.key==='Escape'){
-        wbQ.value='';docSearch='';docStatus='';num=1;
-        if(view==='docs') selectCourse(dirPath);
+        wbQ.value='';
+        if(view==='docs') clearDocs();
       }
     };
 
     const host = $('#wbMain');
-    renderInto(host, k);
+    renderInto(host, k, position);
     window.syncDlBar();
     window.syncUpdateBar();
   }
 
   const baseOpenDoc = window.openDoc;
-  window.go = function (k) {
+  window.go = function (k, position=null) {
     ensureDrawer();
     hideMenu();
-    if(view==='docs' && k!=='docs') { picked.clear(); docSearch=docStatus=''; }
+    if(view==='docs' && k!=='docs') { reader=null;listObserver?.disconnect();picked.clear(); docSearch=docStatus=''; }
     if(view==='docs' && drawerEl?.classList.contains('open')) closeDrawer();
     view = k;
     rev++;
-    window.scrollTo(0, 0);
-    renderWorkbench(k);
+    if(!position) window.scrollTo(0, 0);
+    renderWorkbench(k, position);
   };
   window.fullPreview = baseOpenDoc;
   window.openDoc = function (id, page = 1, forceModal = false) {

@@ -5,6 +5,7 @@ import hashlib
 import os
 import secrets
 import shutil
+import time
 
 import catalog
 import source
@@ -72,8 +73,8 @@ def scan(paths):
 
 
 def selected(names):
-    if not isinstance(names, list) or not names or len(names) > 500:
-        raise ValueError('每次请选择 1 至 500 项')
+    if not isinstance(names, list) or not names:
+        raise ValueError('请选择需要操作的资料')
     paths = [resolve(n) for n in names]
     unique = set(paths)
     if len(unique) != len(paths) or any(unique.intersection(p.parents) for p in paths):
@@ -197,8 +198,30 @@ def follow_moves(c, pairs):
                           (b, len(a)+1, a, len(a)+1, a+slash))
 
 
+# One short-lived operation per console, never accept client-supplied undo paths.
+_last_move = {}
+
+
+def undo_move(token):
+    if not token or token != _last_move.get('token') or time.monotonic() > _last_move['expires']:
+        raise ValueError('撤销已过期，请刷新后手动移动')
+    reverse = [(resolve(dst), resolve(src)) for src, dst in _last_move['pairs']]
+    if any(not a.exists() or not b.parent.is_dir() for a, b in reverse):
+        raise ValueError('原目录或目标已变化，无法撤销')
+    if any(p.stat().st_ino != inode for p, inode in _last_move['parents'].items()):
+        raise ValueError('原目录已变化，无法撤销')
+    if scan([a for a, _ in reverse])['stamp'] != _last_move['stamp']:
+        raise ValueError('移动后的资料已变化，无法撤销')
+    with catalog.connection() as c:
+        apply_pairs(c, reverse, 'move')
+    _last_move.clear()
+    return {'destination': catalog.rel(reverse[0][1])}
+
+
 def manage(d, recycle):
     op = d['op']
+    if op == 'undoMove':
+        return undo_move(d.get('token'))
     if op == 'open':
         p = resolve(d['path'], root=True)
         os.startfile(p if p.is_dir() else p.parent)
@@ -231,9 +254,14 @@ def manage(d, recycle):
     if op == 'rename' and len(paths) != 1:
         raise ValueError('重命名只能选择一项')
     parent = paths[0].parent if op == 'rename' else resolve(d['target'], root=True)
+    create = op != 'rename' and d.get('newFolder')
+    if create:
+        parent = resolve(catalog.rel(parent / leaf(create)))
+        if parent.exists() or any(parent.is_relative_to(p) for p in paths):
+            raise ValueError('请选择其他位置或使用未占用的文件夹名称')
     if op != 'rename' and parent == DOCS and any(p.is_file() for p in paths):
         raise ValueError('请选择一个知识库或子目录')
-    if not parent.is_dir():
+    if not create and not parent.is_dir():
         raise ValueError('请选择已有目录')
     pairs = []
     for p, owner in expanded:
@@ -245,6 +273,27 @@ def manage(d, recycle):
             dst = dst.with_suffix(p.suffix)
         pairs.append((p, resolve(catalog.rel(dst))))
 
-    with catalog.connection() as c:
-        apply_pairs(c, pairs, op)
-    return {'destination': catalog.rel(pairs[0][1])}
+    if create:
+        parent.mkdir()
+    try:
+        with catalog.connection() as c:
+            apply_pairs(c, pairs, op)
+    except Exception:
+        if create:
+            try:
+                parent.rmdir()  # Only remove our own newly created empty directory.
+            except OSError:
+                pass
+        raise
+    result = {'destination': catalog.rel(pairs[0][1])}
+    _last_move.clear()
+    if op in ('move', 'rename'):
+        try:
+            parents = {p: p.stat().st_ino for p in {src.parent for src, _ in pairs}}
+            stamp = scan([dst for _, dst in pairs])['stamp']
+        except (OSError, ValueError):
+            return result
+        result['undo'] = secrets.token_hex(16)
+        _last_move.update(token=result['undo'], stamp=stamp, parents=parents, expires=time.monotonic()+60,
+                          pairs=[(catalog.rel(a), catalog.rel(b)) for a, b in pairs])
+    return result

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.2) - 2026-12-26
+
+- 资料列表和网格支持连续滚动。后台刷新保留浏览位置，搜索可找到课程和空文件夹，清除搜索后回到原目录。
+- 多选后右键或拖动可一起操作，Ctrl+A 选择全部匹配项。移动和复制时可以搜索或新建目标目录，移动和重命名后可在提示中撤销。
+- 简化资料导入，全部成功时自动收起进度窗口，跳过或失败的文件仍会列出详情。
+- 预览按文件内容记忆阅读位置，复用相邻页面缓存。方向键翻页，Home 和 End 跳至首页和末页，Ctrl+G 定位页码。
+
 ## [1.1.1](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.1) - 2026-12-26
 
 - 合并资料管理导航与课程列表，统一搜索入口，支持折叠课程、按状态筛选和直接跳页预览。

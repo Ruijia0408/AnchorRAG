@@ -816,3 +816,13 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,.wbSide::-webkit-scrollbar{displ
 #drPage{width:64px;min-height:30px;padding:4px;text-align:center}
 @media(hover:none){.dm .dmPick,.dm .docOps,.dm .tileOps{opacity:1}.dm .dmGlyph{visibility:hidden}}
 @media(max-width:760px){.dmTop .crumbs{flex-basis:100%}.dmSize{display:none}.dmBar{gap:5px}}
+
+#dmCount{display:block;text-align:center;padding:14px}
+#dmBatch{position:sticky;top:8px;z-index:5;background:var(--surface);padding:6px 12px;border-radius:12px;box-shadow:var(--shadow-ctrl)}
+#dmUndo{background:transparent;color:#93c5fd;padding:2px 6px;margin-left:12px;box-shadow:none}
+#dmFind,#dmNewFolder{width:100%;margin-top:10px}
+#dmTargets{min-height:92px;max-height:min(34vh,300px);overflow:auto;margin:10px 0;border-block:1px solid var(--edge-strong);padding:6px 0}
+#dmTargets .dmDir{display:grid;grid-template-columns:28px minmax(0,1fr);align-items:center}
+#dmTargets button{background:transparent;box-shadow:none;border:0;color:var(--ink-2);justify-content:start;text-align:left;padding:8px}
+#dmTargets button:hover,#dmTargets button[aria-pressed=true]{background:var(--green-soft);color:var(--green)}
+#dmDestination{overflow-wrap:anywhere;margin:10px 0 0}

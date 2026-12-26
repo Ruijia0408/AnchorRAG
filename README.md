@@ -1,9 +1,9 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.1.1-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.1.2-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**第一次使用？[点击下载 Windows 安装版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.1/AnchorRAG-1.1.1-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.1/AnchorRAG-1.1.1-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.1/AnchorRAG-1.1.1-win-x64-retrieval.zip)
+**第一次使用？[点击下载 Windows 安装版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-retrieval.zip)
 
 普通用户只需下载安装版。安装后保留两个默认模型，点击「校验并补齐」。模型下载慢时再选离线包。
 

@@ -654,9 +654,12 @@ def machine() -> dict:
 
 def preview(data: dict) -> bytes:
     from PIL import Image, ImageOps
+    import source
     from source import images
 
     p = source_path(data['id'])
+    if data.get('expectedHash') and source.key(p) != data['expectedHash']:
+        raise ValueError('文件已修改，请重新打开预览')
     small = bool(data.get('small'))
     edge = 480 if small else 1900
     if p.suffix.lower() in images:
@@ -676,6 +679,26 @@ def preview(data: dict) -> bytes:
     return buf.getvalue()
 
 
+def reading_page(data):
+    # Keep only hashes and page numbers, scoped to the active library.
+    with LOCK:
+        h = data['hash']
+        if not isinstance(h, str) or not _RE_HEX64.fullmatch(h):
+            raise ValueError('资料标识无效')
+        path = BACKGROUND / 'reading-pages.json'
+        pages = read_json(path)
+        if not isinstance(pages, dict):
+            pages = {}
+        if 'page' in data:
+            page = max(1, int(data['page']))
+            if pages.get(h) != page:
+                pages.pop(h, None)
+                pages[h] = page
+                write_json(path, dict(list(pages.items())[-1000:]))
+        page = pages.get(h)
+        return page if isinstance(page, int) and page > 0 else 1
+
+
 def info(data: dict) -> dict:
     import pages3 as pg
     import structure
@@ -685,9 +708,13 @@ def info(data: dict) -> dict:
     with LOCK:
         total = pg.length(p)
         vis = pg.visual(p)
+        if data.get('resume'):
+            page = min(total, reading_page({'hash': pg.key(p)}))
         if page > total:
             raise ValueError('超出页数')
         h = pg.key(p)
+        if data.get('expectedHash') and h != data['expectedHash']:
+            raise ValueError('文件已修改，请重新打开预览')
         r = {'total': total, 'visual': vis, 'page': page, 'text': '', 'processed': False, 'h': h, 'outline': structure.get_details(p, h, page)}
         if not vis:
             r.update(text=pg.split_text(p)[page - 1], processed=True)
@@ -1112,6 +1139,8 @@ def dispatch(action: str, d: dict):
             return structure.review(source_path(d['id']), d['h'], int(d['page']), d['body'], int(d['version']))
     if action == 'image':
         return preview(d)
+    if action == 'readingPage':
+        return {'page': reading_page(d)}
     if action == 'info':
         return info(d)
     if action == 'monitor':
@@ -1267,7 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/import':
                 result = ingest(self, self.headers['X-File'], length)
             else:
-                if not 0 <= length <= 150000:
+                if not 0 <= length <= (8 * 1024 * 1024 if self.path == '/documents' else 150000):
                     raise ValueError('请求过大')
                 data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
