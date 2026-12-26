@@ -8,6 +8,7 @@ import shutil
 import time
 
 import catalog
+import material_notes
 import source
 from dbcore import BACKGROUND, DOCS, table_exists
 
@@ -157,6 +158,7 @@ def apply_pairs(c, pairs, op):
             else:
                 src.rename(dst)
             changed.append((src, dst))
+        material_notes.relocate(c, pairs, copy=op=='copy')
         if op in ('move', 'rename'):
             update_index(c, pairs, False)
             follow_moves(c, pairs)
@@ -244,6 +246,7 @@ def manage(d, recycle):
             finally:
                 removed = [(p, None) for p in items if not p.exists()]
                 if removed:
+                    material_notes.relocate(c, removed)
                     update_index(c, removed, True)
                     c.commit()
             if len(removed) != len(items):

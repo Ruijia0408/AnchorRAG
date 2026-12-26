@@ -589,6 +589,9 @@ def overview() -> dict:
     import library3
 
     data = listing()
+    import material_notes
+    with catalog.connection() as conn:
+        note_previews = material_notes.previews(conn)
     dashboard = catalog.dashboard(data)
     for item in dashboard['media']:
         try:
@@ -600,6 +603,7 @@ def overview() -> dict:
         'version': APP_VERSION,
         'update': update_snapshot(),
         'dirs': _list_subdirs(),
+        'notePreviews': note_previews,
         'catalog': dashboard,
         'model': localvision.configured_model(),
         'model_active': localvision.default_model(),
@@ -1065,6 +1069,30 @@ def _handle_install_client(d: dict) -> dict:
 
 
 def dispatch(action: str, d: dict):
+    if action == 'materialNote':
+        import documents
+        import material_notes
+        with LOCK, catalog.connection() as c:
+            path = documents.selected([d['path']])[0]
+            if 'body' not in d:
+                return material_notes.lookup(c, [catalog.rel(path)])
+            return material_notes.save(c, path, d['body'], d.get('previous',''))
+    if action in ('chooseImport', 'pasteImport'):
+        import documents
+        import file_import
+        paste = action == 'pasteImport'
+        if paste:
+            paths, move = file_import.clipboard()
+        else:
+            paths, move = file_import.choose(d.get('folder') is True), True
+        if not paths:
+            return {'empty': True}
+        with IMPORT_LOCK, documents.exclusive():
+            try:
+                result = file_import.import_paths(paths, d['target'], move, paste=paste)
+                return {**result, 'move': move}
+            finally:
+                snapshots.clear()
     if action == 'documents':
         import documents
         if d.get('op') == 'open':

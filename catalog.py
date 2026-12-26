@@ -239,6 +239,8 @@ def move(c, p: Path, dest: Path, h: str, method: str, why: str) -> int:
         c.execute("update intake set status='hold' where seq=?", (seq_id,))
         c.commit()
         raise
+    import material_notes
+    material_notes.relocate(c, [(p, dest)])
     c.execute("update intake set status='done' where seq=?", (seq_id,))
     c.commit()
     return seq_id
@@ -508,6 +510,8 @@ def reconcile(c, sources=None) -> bool:
             if not old:
                 continue
             new_s = str(new_p)
+            import material_notes
+            material_notes.relocate(c, [(Path(old), new_p)])
             migrated.add(old)
             changed = True
             try:

@@ -777,13 +777,32 @@ def revisit(job: str, first: int, last: int) -> dict:
 def exposed(func):
     from mcp.server.mcpserver.exceptions import ToolError
 
+    import inspect
+    import material_notes
+    signature = inspect.signature(func)
+    reads = {'library', 'practice', 'search', 'read_pages', 'read_media', 'full_start',
+             'full_status', 'full_read', 'local_check', 'page_image', 'original_image',
+             'video_frame', 'full_report'}
+
     @functools.wraps(func)
     def call(*a, **kw):
         try:
             value = func(*a, **kw)
-            if func is read_pages:
+            notes = {}
+            if func.__name__ in reads:
+                args = signature.bind(*a, **kw).arguments
+                notes = material_notes.for_read(func.__name__, args, value)
+            if notes or func is read_pages:
                 from mcp.types import CallToolResult, TextContent
 
+                if notes:
+                    header = {'user_material_notes': notes}
+                    if isinstance(value, Picture):
+                        return CallToolResult(content=[
+                            TextContent(type='text', text=packed(header).decode('utf-8')),
+                            value.to_image_content(),
+                        ])
+                    value = {**header, **value}
                 return CallToolResult(
                     content=[TextContent(type='text', text=packed(value).decode('utf-8'))],
                     structured_content=value,
@@ -1044,6 +1063,7 @@ def read_pages(target: str, start_page: int = 1, end_page: int = 0, limit_chars:
         return {
             'target': target, 'total_pages': total, 'plan_only': True, 'returned': 0,
             'inspected': [start_page, hi],
+            **({'files': [catalog.rel(p) for p in pages_by_file]} if tpath.is_dir() else {}),
             'counts': {k: len(plan[k]) for k in ('local', 'image', 'text')},
             'pending_ranges': _collapse_ranges(plan['local']),
             'risk_ranges': _collapse_ranges(plan['image']),
@@ -1056,6 +1076,8 @@ def read_pages(target: str, start_page: int = 1, end_page: int = 0, limit_chars:
         'target': target, 'total_pages': total, 'returned': len(items),
         'next_page': next_page, 'risk_pages': risk_pages, 'badge_pages': badge_pages, 'pages': items,
     }
+    if single_file and tpath.is_dir():
+        out['files'] = [catalog.rel(targets[0])]
     if pending:
         out.update(
             pending_local=pending,

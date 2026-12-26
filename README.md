@@ -1,9 +1,9 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.1.2-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.1.3-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**第一次使用？[点击下载 Windows 安装版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.2/AnchorRAG-1.1.2-win-x64-retrieval.zip)
+**第一次使用？[点击下载 Windows 安装版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.3/AnchorRAG-1.1.3-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.3/AnchorRAG-1.1.3-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.3/AnchorRAG-1.1.3-win-x64-retrieval.zip)
 
 普通用户只需下载安装版。安装后保留两个默认模型，点击「校验并补齐」。模型下载慢时再选离线包。
 
@@ -61,6 +61,12 @@ EXE 和便携包包含 Python 和依赖，模型单独准备。可用 PowerShell
 2. **选择组件**。首次只预选缺失的 BGE-M3 和重排模型，合计约 1.09 GiB，CPU 即可运行。点击「校验并补齐」。可暂停、放到后台或稍后从系统设置重新打开安装向导。
 3. **验证检索**。基础模型下载完成后自动用临时库测试两篇示例；也可点「运行示例检索」。看到水的沸点为 100 摄氏度后，导入自己的 PDF、Word 或笔记进行索引。
 4. **按需接入 AI**。选择 DeepSeek Harness、Claude Desktop、Cursor、Antigravity、Codex 或 VS Code，核对文件位置再写入，重启客户端。Cherry Studio 等可复制通用 JSON。已有配置写入前备份为同目录的 `.bak`；VS Code 含注释的 JSONC 请手动合并。要撤销可删除对应 `local_rag` 条目，或在没有后续修改时恢复备份。
+
+### 整理资料与备注
+
+在「资料管理」中进入目标目录，按 **Ctrl+V** 粘贴资源管理器中剪切或复制的资料。**移动导入会移走成功导入的原件**，需要保留原件时可拖放或复制粘贴。
+
+点击资料旁的「备注」，写下希望 AI 注意的内容，例如「复习时优先讲标星例题」。文件夹备注适用于下级，文件自己的备注更优先。使用云端 AI 时，相关备注会随读取结果发送给客户端。
 
 ### 可选组件与离线安装
 

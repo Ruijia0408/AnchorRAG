@@ -806,7 +806,10 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,.wbSide::-webkit-scrollbar{displ
 .dm .dmRow:is(:hover,:focus-within) .dmPick,.dm.choosing .dmPick{opacity:1}
 .dm .dmRow:is(:hover,:focus-within) .dmGlyph,.dm.choosing .dmGlyph{visibility:hidden}
 .dm .chosen,.dm .chosen .tile{background:var(--green-soft);border-radius:10px}
-.dm .dmFolder{display:grid;place-items:center;height:100px;color:var(--green)}
+.dm .dmFolder{display:grid;place-items:center;height:100px}
+:root{--dm-folder:#b76b05}
+:root[data-theme="dark"]{--dm-folder:#f4bf5b}
+.dm .dmFolder,.dm .dmFolderIcon,body:has(.dm) #dmCourses [data-wb-course] .ic,#dmTargets [data-target] .ic{color:var(--dm-folder)}
 .dmFolder .ic{width:36px;height:36px}
 #dmPopup{position:fixed;z-index:300;display:grid;width:182px;padding:6px;border:1px solid var(--edge-strong);box-shadow:0 10px 36px #0e264026;background:var(--surface);border-radius:12px}
 #dmPopup button{justify-content:start;gap:10px;padding:10px 12px}
@@ -826,3 +829,16 @@ html::-webkit-scrollbar,body::-webkit-scrollbar,.wbSide::-webkit-scrollbar{displ
 #dmTargets button{background:transparent;box-shadow:none;border:0;color:var(--ink-2);justify-content:start;text-align:left;padding:8px}
 #dmTargets button:hover,#dmTargets button[aria-pressed=true]{background:var(--green-soft);color:var(--green)}
 #dmDestination{overflow-wrap:anywhere;margin:10px 0 0}
+
+.dm .dmNote{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;max-width:clamp(86px,15vw,180px);font-size:12px;font-weight:500;border:0;box-shadow:none;background:transparent;color:var(--ink-2);padding:6px 9px;border-radius:8px}
+.dm .dmNote .ic{width:15px;height:15px;flex:none}
+.dm .dmNote .clip{min-width:0}
+.dm .dmNote.written,.dm .dmNote:hover,.dm .dmNote:focus-visible{color:var(--green);background:var(--green-soft)}
+.dm .tileWrap .tile{padding-bottom:48px}
+.dm .tileWrap .dmNote{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);max-width:calc(100% - 24px)}
+.dm .dmTop .dmNote{font-size:13px}
+.dmNotePath,#dmNoteBody,.dmInherited{display:block;width:100%;overflow-wrap:anywhere}
+#dmNoteBody{resize:vertical;min-height:120px;margin:14px 0 8px;line-height:1.65}
+.dmInherited{margin-top:12px;background:var(--elevated);padding:10px 14px;border-radius:10px}
+.dmInherited div{white-space:pre-wrap;max-height:150px;overflow:auto;color:var(--ink-2)}
+.dmInherited b{display:block;margin-top:8px}

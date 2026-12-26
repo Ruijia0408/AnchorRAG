@@ -663,24 +663,25 @@ function docs(position=null) {
     const badge = label ? chip((f.dir ? f[flag]+' 份' : '') + (f.media && flag==='pending'
       ? (f.visual ? frameState(f) : speechState(f)) || label : label),flag==='pending'?'neutral':'amber') : '';
     const name = `<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>`;
+    const note=noteButton(f.path);
     const glyph = I(f.dir?'folder':isImg(f)?'image':f.media?'files':'file-text','sm');
     const info=f.dir ? (flag ? '' : f.count ? f.count+' 份资料' : '空文件夹') : bytes(f.size);
     const summary=f.dir ? `共 ${f.count} 份资料 · ${bytes(f.size)} · 待处理 ${f.pending||0} · 需回查 ${f.risk||0} · 失败 ${f.failed||0}` : '';
     const location = filtering && docParent(f.path) ? `<small class="clip">${esc(docParent(f.path))}</small>` : '';
     const body = grid ? (f.dir ? `<span class="dmFolder">${glyph}</span>` : thumb(f)) +
       name+location+`<small>${info}</small>`+badge :
-      `<span class="dmGlyph">${glyph}</span><span class="grow">${name}${location}</span>${badge}${info?`<small class="dmSize">${info}</small>`:''}`;
+      `<span class="dmGlyph${f.dir?' dmFolderIcon':''}">${glyph}</span><span class="grow">${name}${location}</span>${badge}${info?`<small class="dmSize">${info}</small>`:''}`;
     return `<div class="dmRow ${grid?'tileWrap':'docrowWrap'}" data-index="${i}" title="${summary}" draggable="true">
       <input class="dmPick" type="checkbox" aria-label="选择 ${esc(f.name)}" value="${esc(f.path)}">
       <button type="button" class="${grid?'tile panel':'docrow'}" data-do="${f.dir?'cd':f.media?'mediaList':'open'}"
         ${keyAttr(f.path)} data-id="${esc(f.id)}">${body}</button>
-      <div class="${grid?'tileOps':'docOps'}">${btn('docMenu','','ellipsis-vertical','icon','aria-label="更多操作"')}</div>
+      ${note}<div class="${grid?'tileOps':'docOps'}">${btn('docMenu','','ellipsis-vertical','icon','aria-label="更多操作"')}</div>
     </div>`;
   }
   mainTarget().innerHTML = `<section class="dm">
     <div class="dmTop"><div class="crumbs">${crumbs.join('<span class="sep">/</span>')}</div>
-      <div class="line">${dirPath ? btn('newSubdir','新建','folder-plus','white','title="新建文件夹"') : ''}
-      ${dirPath ? btn('import','导入资料','upload','green',keyAttr(dirPath)) : btn('importHub','导入资料','upload','green')}
+      <div class="line">${dirPath ? noteButton(dirPath) : ''}${dirPath ? btn('newSubdir','新建','folder-plus','white','title="新建文件夹"') : ''}
+      ${dirPath ? btn('import','移动导入','upload','green',keyAttr(dirPath)+' title="移动所选文件，原位置不保留。Ctrl+V 按剪切或复制粘贴"') : btn('importHub','导入资料','upload','green')}
       ${btn('docMore','','ellipsis-vertical','icon','aria-label="目录操作"')}</div></div>
     <div class="dmBar" id="dmTools">
       <select id="docState" aria-label="筛选状态">${opts([['','全部状态'],['pending','待处理'],['risk','需回查'],['failed','处理失败'],['ready','已就绪']],docStatus)}</select>
@@ -690,7 +691,7 @@ function docs(position=null) {
     </div>
     <div class="dmBar" id="dmBatch" hidden></div>
     <div id="filelist">${all.length ? `<div class="${grid?'filegrid':'panel doclist'}">${shown.slice(0,rendered).map(row).join('')}</div>` :
-    empty('inbox', filtering?'没有匹配的资料':'当前目录暂无资料',filtering?'清除筛选后可查看全部内容':dirPath?'拖入文件或文件夹即可导入':'点击左侧 ＋ 新建知识库')}
+    empty('inbox', filtering?'没有匹配的资料':'当前目录暂无资料',filtering?'清除筛选后可查看全部内容':dirPath?'Ctrl+V 按剪切或复制粘贴，拖放保留原件':'点击左侧 ＋ 新建知识库')}
     ${all.length ? `<small id="dmCount">共 ${all.length} 项</small>` : ''}</div>
     </section>`;
   $('#docState').onchange = e => { docStatus=e.target.value; docs(); };
@@ -796,8 +797,8 @@ function docMenu(anchor, item, point) {
         return;
       }
     }
-    if (sidebar) add('导入资料','upload',()=>view==='docs'?chooseFiles(path):importBox(path));
-    if (!item && dirPath && view==='docs') add('导入文件夹','folder-plus',()=>chooseFiles(path,true));
+    if (sidebar) add('移动导入','upload',()=>chooseFiles(path));
+    if (!item && dirPath && view==='docs') add('移动导入文件夹','folder-plus',()=>chooseFiles(path,true));
     add(item?.dir||!item?'打开目录':'打开所在目录','folder-open',()=>docApi('open',{path}));
     if (!item && current) add('章节目录','list-tree',()=>act({dataset:{do:'sections'}}));
     if (path) {
@@ -1048,7 +1049,7 @@ function bindDocRows(start=0) {
   for(const row of $$('.dmRow').slice(start)){
     const i=Number(row.dataset.index), item=shown[i];
     row.onclick=e=>{
-      if(e.target.closest('[data-do=docMenu]'))return;
+      if(e.target.closest('[data-do=docMenu],.dmNote'))return;
       if(e.target.closest('input:not(.dmPick)'))return;
       if(e.target.matches('.dmPick')||e.ctrlKey||e.shiftKey||picked.size){
         e.stopPropagation(); pickRow(i,e.shiftKey);
@@ -1265,14 +1266,81 @@ async function upload(list, target) {
   }
 }
 
-function chooseFiles(target,folder=false) {
-  const pick=document.createElement('input');
-  pick.type='file';
-  pick.multiple=true;
-  if(folder) pick.webkitdirectory=true;
-  pick.onchange=()=>upload([...pick.files],target).catch(fail);
-  pick.click();
+function noteButton(path) {
+  const labels=D.notePreviews || {};
+  const text=Object.hasOwn(labels,path) ? labels[path].trim() : '';
+  const label=text || '备注';
+  const title=esc(docName(path)+' · '+(text || '写给 AI 的备注'));
+  return btn('materialNote',`<span class="clip">${esc(label)}</span>`,'notebook-pen',
+    'dmNote'+(text?' written':''),keyAttr(path)+` title="${title}" aria-label="${esc(docName(path))} 的备注"`);
 }
+
+async function editMaterialNote(path) {
+  const request=modalRev;
+  const notes=await api('materialNote',{path});
+  if(request!==modalRev || view!=='docs')return;
+  const previous=Object.hasOwn(notes,path) ? notes[path] : '';
+  const inherited=Object.entries(notes).filter(([name])=>name!==path);
+  const folder=D.dirs.includes(path) || !docParent(path);
+  const ticket=modal('给 AI 的备注',`<small class="dmNotePath">${esc(path)}</small>
+    ${inherited.length?`<details class="dmInherited"><summary>上级备注（${inherited.length}）</summary>${inherited.map(([p,text])=>`<b>${esc(p)}</b><div>${esc(text)}</div>`).join('')}</details>`:''}
+    <textarea id="dmNoteBody" rows="5" maxlength="2000" aria-label="备注" placeholder="比如，复习时多讲讲标星的例题。">${esc(previous)}</textarea>
+    <small>${folder?'文件夹里的资料都会用到这条备注。':''}AI 读取资料时会先看到备注。</small>`,
+    (previous?btn('removeNote','删除备注','','link'):'')+btn('close','取消')+btn('saveNote','保存','','green'));
+  const input=$('#dmNoteBody');
+  input.focus();
+  input.setSelectionRange(input.value.length,input.value.length);
+  let saving=false;
+  const save=async body=>{
+    if(saving)return;
+    if(body===previous)return dlg.close();
+    saving=true;
+    try {
+      const saved=await api('materialNote',{path,body,previous});
+      D.notePreviews={...D.notePreviews,[path]:saved.preview};
+      for(const button of $$('.dmNote')){
+        if(button.dataset.k===path)button.outerHTML=noteButton(path);
+      }
+      if(ticket===modalRev)dlg.close();
+      say(body?'备注已保存':'备注已删除');
+    } finally { saving=false; }
+  };
+  dlg.task={saveNote:()=>save(input.value.trim()),removeNote:()=>save('')};
+  input.onkeydown=e=>{if(e.ctrlKey && e.key==='Enter' && !e.isComposing){e.preventDefault();$('[data-do=saveNote]').click();}};
+}
+
+async function desktopImport(target,folder,paste) {
+  if(uploading)return say('正在导入，请稍候');
+  uploading=true;
+  const title=paste?'正在粘贴':'移动导入';
+  const ticket=modal(title,`<p class="sub">${paste?'粘贴到':'将选中的资料移至'} ${esc(target)}。${paste?'剪切的项目将移至这里，复制的项目保留原件。':'成功后原位置不再保留。'}同名项目会跳过。</p>`);
+  try {
+    const result=await api(paste?'pasteImport':'chooseImport',{target,folder});
+    if(ticket===modalRev && dlg.open)dlg.close();
+    if(result.empty) {
+      if(paste)say('请先在文件资源管理器中剪切或复制文件或文件夹');
+      return;
+    }
+    await refresh(true);
+    const msg=(paste?(result.move?'已移动 ':'已复制 '):'已移动导入 ')+result.count+' 项';
+    if(result.errors.length && !dlg.open)
+      modal(msg+'，'+result.errors.length+' 项需检查',`<div class="doc">${esc(result.errors.join('\n'))}</div>`,btn('close','关闭'));
+    else say(msg+(result.errors.length?'，部分项目需检查':''));
+  } catch(err) {
+    if(ticket===modalRev && dlg.open)dlg.close();
+    fail(err);
+  } finally { uploading=false; }
+}
+function chooseFiles(target,folder=false) {
+  return desktopImport(target,folder,false);
+}
+document.addEventListener('keydown',e=>{
+  if(!e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase()!=='v' || e.repeat)return;
+  if(!e.isTrusted || view!=='docs' || dlg.open || e.target.closest('input,textarea,select,[contenteditable]'))return;
+  e.preventDefault();
+  if(!dirPath)return say('请先进入要粘贴的知识库或文件夹');
+  desktopImport(dirPath,false,true);
+});
 function importHubModal() {
   const ls = [...shelves(), [inbox, '00_自动归类（投递箱）']];
   const defShelf = current || ls[0]?.[0] || inbox;
@@ -1280,10 +1348,10 @@ function importHubModal() {
     <div class="importCards">
       <div class="importCard">
         <b>本地文件 / 文件夹</b>
-        <p class="sub">导入 PDF、PPT、Word、图片或本地音视频，支持直接归入指定知识库或交由投递箱自动归类。</p>
+        <p class="sub">导入 PDF、PPT、Word、图片或本地音视频，选择文件或文件夹将移走原件，同名项目会跳过。</p>
         <label for="hubShelf">目标位置</label>
         <select id="hubShelf">${opts(ls, defShelf)}</select>
-        <div class="line gap">${btn('hubPickFile', '选择文件', 'upload', 'green')}${view==='docs'?btn('dmPickFolder','选择文件夹','folder-plus'):''}${btn('hubOpenDir', '打开目录', 'folder-open', 'white')}</div>
+        <div class="line gap">${btn('hubPickFile', '移动文件', 'upload', 'green')}${btn('dmPickFolder','移动文件夹','folder-plus')}${btn('hubOpenDir', '打开目录', 'folder-open', 'white')}</div>
       </div>
       <div class="importCard">
         <b>视频网址导入</b>
@@ -1292,7 +1360,7 @@ function importHubModal() {
       </div>
     </div>`, btn('close', '关闭'));
   dlg.task = {
-    hubPickFile: () => view==='docs'?chooseFiles($('#hubShelf').value):importBox($('#hubShelf').value),
+    hubPickFile: () => chooseFiles($('#hubShelf').value),
     dmPickFolder: () => chooseFiles($('#hubShelf').value,true),
     hubOpenDir: () => api('openShelf', { shelf: $('#hubShelf').value }),
   };
@@ -1300,9 +1368,9 @@ function importHubModal() {
 
 function importBox(k) {
   if (uploading) return say('正在导入，请稍候');
-  modal('导入到 ' + (k === inbox ? '自动归类投递箱' : display(k)), `<div class="drop">${icon('upload')}<h3>拖放文件或选择资料</h3><small>图片、PDF、PPTX、DOCX、TXT 和 MD</small><div class="line">${btn('pick', '选择文件', 'files', 'green') + btn('directory', '选择文件夹', 'folder-plus')}</div></div>
-  <p class="sub gap">复制到 Documents / ${esc(k)}，保留来源文件，跳过同名文件。音视频优先使用同名 SRT、VTT、ASS 或内嵌字幕，无字幕时段由本机转写。</p><input type="file" hidden multiple id="pick"><input type="file" hidden multiple webkitdirectory id="directory">`);
-  for (const name of ['pick', 'directory']) $('#' + name).onchange = e => upload([...e.target.files], k).catch(fail);
+  modal('导入到 ' + (k === inbox ? '自动归类投递箱' : display(k)), `<div class="drop">${icon('upload')}<h3>拖放文件或选择资料</h3><small>图片、PDF、PPTX、DOCX、TXT 和 MD</small><div class="line">${btn('pick', '移动文件', 'files', 'green') + btn('directory', '移动文件夹', 'folder-plus')}</div></div>
+  <p class="sub gap">按钮移动导入，拖放复制到 Documents / ${esc(k)}，跳过同名文件。音视频优先使用同名 SRT、VTT、ASS 或内嵌字幕，无字幕时段由本机转写。</p>`);
+  dlg.task={pick:()=>chooseFiles(k),directory:()=>chooseFiles(k,true)};
   $('.drop').ondragover = e => e.preventDefault();
   $('.drop').ondrop = e => { e.preventDefault(); upload([...e.dataTransfer.files], k).catch(fail); };
 }
@@ -1841,7 +1909,6 @@ async function act(el) {
     case 'create': return mutation('create', { shelf: $('#name').value.trim() });
     case 'manualImport': return importBox($('#shelf').value);
     case 'import': return view==='docs' && !dlg.open ? chooseFiles(k) : importBox(k);
-    case 'pick': case 'directory': return $('#' + a).click();
     case 'inbox': return pendingBox();
     case 'assign': {
       if (!shelves().length) return say('请先创建知识库');
@@ -1901,6 +1968,7 @@ async function act(el) {
       return;
     case 'editFile': return fileEditor(files.get(id), h);
     case 'docMenu': return docMenu(el,shown[Number(el.closest('.dmRow').dataset.index)]);
+    case 'materialNote': return editMaterialNote(k);
     case 'docMore': return docMenu(el);
     case 'dmMove': return operate('move');
     case 'dmCopy': return operate('copy');
