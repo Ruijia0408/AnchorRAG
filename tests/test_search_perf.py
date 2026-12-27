@@ -88,8 +88,9 @@ class SearchPerformance(unittest.TestCase):
             self.assertEqual(vec.call_count, 2)
 
     def test_repeat_rechecks_original_and_skips_unrelated_scans(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(source, 'docs', Path(tmp)), \
-                patch.object(rag, 'docs', Path(tmp)), patch.object(rag, 'DB_PATH', Path(tmp)/'db'), \
+        # Match dbcore.location(): Windows runners may expose TEMP via an 8.3 alias.
+        with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as tmp, \
+                patch.object(source, 'docs', Path(tmp)), patch.object(rag, 'docs', Path(tmp)), patch.object(rag, 'DB_PATH', Path(tmp)/'db'), \
                 patch.object(rag, 'vector', return_value=rag.np.ones(1, dtype='float32')), \
                 patch.object(rag, 'encode', return_value=rag.np.array([1.])) as encode, \
                 patch('policy.lookup', return_value={'basis':'text', 'action':'text'}), \
