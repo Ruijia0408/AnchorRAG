@@ -181,3 +181,34 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(assess(q,['不得开启'],possible_conflicts=[{'type':'否定词'}])['assessment'], 'conflict')
         parts=['请定位原文“不得开启”','请定位原文“电路图”']
         self.assertEqual(assess('请分别查找', ['不得开启'],subqueries=parts)['assessment'], 'partial')
+
+
+class FusionTests(unittest.TestCase):
+    def test_fusion_ignores_zero_lexical_scores(self):
+        pools = run.fusion_pools([.3,.9,.6],[0,0,0],2)
+        self.assertEqual(pools,dict(fixed=[1,2],rrf=[1,2],union=[1,2]))
+        with self.assertRaises(ValueError):
+            run.fusion_pools([1],[])
+
+    def test_fusion_reuses_scores(self):
+        import sqlite3
+        import struct
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import numpy as np
+        with TemporaryDirectory() as temp, sqlite3.connect(':memory:') as conn:
+            root=Path(temp)
+            doc=root/'Documents'
+            db=SimpleNamespace(DOCS=doc,open_db=lambda:conn)
+            conn.executescript('create table origin(id,path,page); create table vec(id,body,v);')
+            for i in range(100):
+                conn.execute('insert into origin values(?,?,1)',(i,str(doc/'Eval'/f'{i}.txt')))
+                conn.execute('insert into vec values(?,?,?)',(i,f'sample{i}',struct.pack('<f',i/100)))
+            score=Mock(side_effect=lambda q,t: float(t=='sample95'))
+            rag=SimpleNamespace(terms=str.split,_query_vector=lambda q:np.array([1.0]),_score=score)
+            with patch.object(run,'budget'), patch('builtins.print'):
+                run.fusion_probe(root,db,rag,[run.case('a','application','sample95',['95.txt#1'])])
+            arms=json.loads((root/'rows.jsonl').read_bytes())['arms']
+            self.assertEqual(arms['rrf']['scores']['hit1'],1)
+            self.assertEqual(score.call_count,arms['union']['pool_size'])
+            self.assertTrue((root/'complete.json').is_file())
