@@ -1,10 +1,10 @@
-# AnchorRAG 1.1.3 运行维护
+# AnchorRAG 1.1.4 运行维护
 
 在程序目录用 PowerShell 执行命令。下文默认源码安装；安装版和便携版将 `.venv\Scripts\python.exe` 换为 `runtime\python.exe`，旧版可能是 `runtime\Scripts\python.exe`。执行 `runtime\python.exe -X utf8 scripts\check_env.py` 检查依赖和模型哈希。数据路径与旧库迁移见 [README](README.md)。备份命令的源路径应指向实际资料根目录。
 
 ## 构建 Windows x64
 
-使用完整的 Python 3.13 x64（包含 Tcl/Tk）、Git 和 Inno Setup（本机验证 7.1.1），在已跟踪所有程序文件的工作树运行 `py -3.13 installer/build.py --iscc "编译器路径\ISCC.exe"`。可追加 `--offline-models "模型目录"` 生成基础检索离线包。依赖版本和 SHA-256 在 installer/windows.lock，输出到 dist。只打包 Git 跟踪的程序和静态资源，个人数据不作为构建输入。标签构建只上传 Actions 产物。程序 MIT 许可不替代各模型及第三方依赖的许可。
+使用完整的 Python 3.13 x64（包含 Tcl/Tk）、Git 和 Inno Setup（本机验证 7.1.1），从审核过的提交建立独立的干净检出，在该目录运行 `py -3.13 installer/build.py --iscc "编译器路径\ISCC.exe"`。可追加 `--offline-models "模型目录"` 生成基础检索离线包。依赖版本和 SHA-256 在 installer/windows.lock，输出到 dist。只打包 Git 跟踪的程序和静态资源，个人数据不作为构建输入。标签构建只上传 Actions 产物。程序 MIT 许可不替代各模型及第三方依赖的许可。
 
 ## 检索和复核
 
@@ -90,3 +90,9 @@ practice(job) 查看已建卡的练习进度和到期错题。用户要求记录
 - 开启后台监视后，接通电源且索引已同步时，程序在空闲期间分批运行固定文本和合成静音测试。用户恢复操作会中止测试。无需上传资料或手动设置线程数。
 - 检索、重排与语音对齐分别选择 CPU 线程数。耗时相差不超过 7% 时优先少用线程。具备 DirectML 对齐组件时，程序会比较预热后的速度与启动成本，预计每段节省至少 10% 且能抵消启动开销时才优先使用 GPU。
 - 测量结果保存在 Background/auto-tune-*.json，默认有效期 30 天。校准未完成或记录失效时沿用资源检测策略。同一数据目录下，语音识别、时间对齐和视觉服务共用 GPU 使用权。
+
+## 源码与私人资料隔离
+
+Git 只接收 .gitignore 逐项列出的公开文件。新增源码时需审核路径和内容，再添加对应的例外规则。不要强制添加被忽略的文件。提交前检查暂存区及待推送的全部提交。示例课程放在 examples/quickstart.md，按需复制到资料目录。
+
+包含 .git 的开发目录通过 Git 管理更新。测试和构建使用干净检出与独立的临时数据、模型目录，避免递归扫描真实资料。升级旧源码工作树前，请备份曾由 Git 跟踪的示例课程及本地修改。
