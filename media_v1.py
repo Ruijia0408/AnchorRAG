@@ -63,14 +63,23 @@ def probe(path: Path) -> dict:
     }
 
 
-def register(c, p: Path, h: str | None = None, info: dict | None = None) -> None:
+def register(c, p: Path, h: str | None = None, info: dict | None = None, *, verify_legacy=False) -> None:
     import source
 
     path = str(p)
     s = p.stat()
-    old = c.execute('select h,mtime,bytes from media_info where path=?', (path,)).fetchone()
-    if old and tuple(old[1:]) == (s.st_mtime_ns, s.st_size) and old[0] and not h:
-        return
+    old = c.execute('select h,mtime,bytes,body from media_info where path=?', (path,)).fetchone()
+    revision = list(source.revision(p))
+    if old and tuple(old[1:3]) == (s.st_mtime_ns, s.st_size) and old[0] and not h:
+        previous = json.loads(old[3])
+        signature = previous.get('_revision')
+        if (signature == revision and revision[-1]) or (signature is None and not verify_legacy):
+            return
+        h = source.key(p)
+        if h == old[0]:
+            previous['_revision'] = revision
+            c.execute('update media_info set body=? where path=?', (json.dumps(previous), path))
+            return
     try:
         info = info or probe(p)
         h = h or source.key(p)
@@ -79,8 +88,8 @@ def register(c, p: Path, h: str | None = None, info: dict | None = None) -> None
         info = {'kind': '媒体', 'seconds': None, 'error': str(exc)}
         state = 'error'
         h = ''
-    t = p.stat()
-    if (s.st_mtime_ns, s.st_size) != (t.st_mtime_ns, t.st_size):
+    info = dict(info, _revision=revision)
+    if (s.st_mtime_ns, s.st_size) != tuple(revision[:2]) or list(source.revision(p)) != revision:
         raise InterruptedError('等待媒体文件写入完成')
     if old and old[0] and state == 'error':
         c.execute("update media_slot set state='error' where path=?", (path,))
@@ -97,7 +106,7 @@ def register(c, p: Path, h: str | None = None, info: dict | None = None) -> None
     )
 
 
-def refresh(c, gate=None) -> None:
+def refresh(c, gate=None, *, verify_legacy=False) -> None:
     import catalog
     import source
 
@@ -112,12 +121,12 @@ def refresh(c, gate=None) -> None:
             if gate:
                 gate(p, i, total, 1)
             try:
-                register(c, p)
+                register(c, p, verify_legacy=verify_legacy)
             except FileNotFoundError:
                 continue
             c.commit()
         for (path,) in c.execute('select path from media_slot').fetchall():
-            if not Path(path).is_file():
+            if source.missing(Path(path)):
                 row = c.execute('select h from media_info where path=?', (path,)).fetchone()
                 if row and row[0]:
                     c.execute(
@@ -140,6 +149,7 @@ def listing(c) -> list[dict]:
         'select path,bytes,body,state,h,count(*) over(partition by h) from media_info join media_slot using(path) order by path'
     ):
         parsed = json.loads(body)
+        parsed.pop('_revision', None)
         out.append({
             **parsed,
             'path': Path(path).relative_to(source.docs).as_posix(),

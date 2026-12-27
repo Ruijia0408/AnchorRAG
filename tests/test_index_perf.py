@@ -73,6 +73,21 @@ class IndexPerformance(unittest.TestCase):
             text = text[end:]
         self.assertEqual(pages3.split_text(p), expected + [text])
 
+    def test_change_during_index_never_publishes_old_evidence(self):
+        p = self.folder / 'notes.txt'
+        p.write_bytes(b'original')
+        def mutate(*args):
+            p.write_bytes(b'new text')
+            return rag.np.ones(2)
+        with closing(sqlite3.connect(':memory:')) as conn, \
+                patch.object(catalog, 'reconcile'), patch.object(rag, 'vector', side_effect=mutate):
+            self.assertTrue(rag._sync(conn, None))
+            for table in ('stamp', 'source_page', 'origin'):
+                self.assertFalse(conn.execute(f'select 1 from {table}').fetchone())
+            with patch.object(rag, 'vector', return_value=rag.np.ones(2)):
+                self.assertEqual(rag._sync(conn, None), [])
+            self.assertEqual(conn.execute('select h from stamp').fetchone()[0], source.digest(p))
+
     def test_interruption_reuses_completed_vectors_without_partial_publication(self):
         p = self.folder / 'notes.txt'
         p.write_text('A'*420+'B'*420+'C'*420+'D'*300)

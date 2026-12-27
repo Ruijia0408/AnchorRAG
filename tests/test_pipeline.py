@@ -7,6 +7,32 @@ import localvision
 
 
 class Pipeline(unittest.TestCase):
+    def test_interruption_keeps_only_committed_audio_segments(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(':memory:')) as c, patch.object(speech, 'Worker') as worker:
+            c.executescript("""
+                create table media_info(path,h,mtime,bytes,body);
+                create table media_slot(path,state);
+                insert into media_info values('clip','h',1,1,'{}');
+                insert into media_slot values('clip','running');
+            """)
+            def interrupted(db, *args):
+                db.execute("insert into speech_part(job,a,b,src) values('j',0,1,'audio')")
+                db.commit()
+                db.execute("insert into speech_part(job,a,b,src) values('j',1,2,'audio')")
+                raise InterruptedError
+            with patch.object(speech, 'process', side_effect=interrupted):
+                with self.assertRaises(InterruptedError):
+                    speech.transcribe_batch(c)
+            worker.return_value.close.assert_called_once()
+            self.assertEqual(c.execute('select a from speech_part').fetchall(), [(0,)])
+            self.assertEqual(c.execute('select state from media_slot').fetchone()[0], 'paused')
+            with patch.object(speech, 'process', return_value='') as resume:
+                speech.transcribe_batch(c)
+            resume.assert_called_once()
+
+
     def test_pcm_budget_and_identity(self):
         c = speech.AudioWindow(6)
         c.remember(('a', 0, 0, 1), b'123')

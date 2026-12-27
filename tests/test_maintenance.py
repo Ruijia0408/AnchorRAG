@@ -22,6 +22,43 @@ class MaintenanceTests(unittest.TestCase):
             conn.commit()
         write_json(self.root / 'Background/settings.json', {'cpu_percent': 35})
 
+    def test_incomplete_backup_is_never_published(self):
+        from scripts import snapshot
+        target = self.root / 'output'
+        with patch.object(snapshot, 'digest', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                snapshot.transfer(self.root, target)
+        self.assertFalse(target.exists())
+        self.assertFalse(list(self.root.glob('.snapshot-*')))
+        self.assertTrue(self.db.is_file())
+
+    def test_restore_rejects_extra_wal_and_missing_preference(self):
+        from scripts import snapshot
+        source, target = self.root / 'backup', self.root / 'copy'
+        snapshot.transfer(self.root, source)
+        log = source / 'knowledge.sqlite-wal'
+        log.write_bytes(b'untrusted')
+        with self.assertRaisesRegex(ValueError, '日志'):
+            snapshot.transfer(source, target, True)
+        log.unlink()
+        (source / 'Background/settings.json').unlink()
+        with self.assertRaisesRegex(ValueError, '校验失败'):
+            snapshot.transfer(source, target, True)
+        self.assertFalse(target.exists())
+
+    def test_online_backup_includes_committed_wal_only(self):
+        with closing(sqlite3.connect(self.db)) as writer:
+            writer.execute('pragma journal_mode=wal')
+            writer.execute("insert into demo values('committed')")
+            writer.commit()
+            writer.execute("insert into demo values('uncommitted')")
+            folder = self.root / 'Background/backups'
+            key = maintenance.snapshot(self.root)
+            copy = folder / maintenance.snapshot(self.root, key)
+            with closing(sqlite3.connect(copy / 'knowledge.sqlite')) as check:
+                self.assertEqual(check.execute('select count(*) from demo').fetchone()[0], 2)
+            writer.rollback()
+
     def test_restore_is_separate_and_validates_settings(self):
         key = maintenance.snapshot(self.root)
         folder = self.root / 'Background/backups'

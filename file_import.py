@@ -1,6 +1,7 @@
 """Desktop file import. Move only for native selection or an explicit Windows cut."""
 from pathlib import Path
 from contextlib import ExitStack
+import hashlib
 import json
 import os
 import secrets
@@ -57,6 +58,44 @@ def stamp(p):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
 
 
+def _finish_move(src, dest, expected, before):
+    """Check both files under Windows sharing locks and remove only the verified handle."""
+    import win32con as flags
+    import win32file as api
+
+    with ExitStack() as stack:
+        def hold(path, access, share=flags.FILE_SHARE_READ):
+            h = api.CreateFile(str(path), access, share, None,
+                               flags.OPEN_EXISTING, api.FILE_FLAG_OPEN_REPARSE_POINT, None)
+            stack.callback(h.Close)
+            if api.GetFileInformationByHandle(h)[0] & flags.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError('文件已变为链接')
+            return h
+
+        target = hold(dest, flags.GENERIC_READ)
+        original = hold(src, flags.GENERIC_READ | flags.DELETE)
+        if stamp(src) != before:
+            raise ValueError('来源已变化')
+        def checksum(handle):
+            digest = hashlib.sha256()
+            while block := api.ReadFile(handle, 1024 * 1024)[1]:
+                digest.update(block)
+            return digest.hexdigest()
+
+        if checksum(target) != expected or checksum(original) != expected:
+            raise ValueError('文件内容已变化')
+        for stream in api.GetFileInformationByHandleEx(original, api.FileStreamInfo):
+            name = stream['StreamName']
+            if name != '::$DATA':
+                a = hold(Path(str(src) + name), flags.GENERIC_READ,
+                         flags.FILE_SHARE_READ | flags.FILE_SHARE_DELETE)
+                b = hold(Path(str(dest) + name), flags.GENERIC_READ)
+                if checksum(a) != checksum(b):
+                    raise ValueError('文件附加数据已变化')
+        # FileDispositionInfo sets delete-on-close for this exact file object.
+        api.SetFileInformationByHandle(original, 4, True)
+
+
 def transfer(src, dest, move, *, connection=None):
     import catalog
     import source
@@ -75,7 +114,12 @@ def transfer(src, dest, move, *, connection=None):
         raise ValueError('目标磁盘空间不足')
     tmp = dest.with_name('.' + secrets.token_hex(12) + '.part')
     try:
-        shutil.copy2(src, tmp)
+        # Windows CopyFile preserves named streams (including download provenance).
+        import win32file
+        win32file.CopyFile(str(src), str(tmp), True)
+        if move:
+            with tmp.open('r+b') as out:
+                os.fsync(out.fileno())
         digest = source.digest(tmp)
         if stamp(src) != before or source.digest(src) != digest or stamp(src) != before:
             raise ValueError('源文件已变化或校验失败')
@@ -93,12 +137,10 @@ def transfer(src, dest, move, *, connection=None):
             if media is not None:
                 catalog.media_v1.register(c, dest, digest, media)
     if move:
-        if stamp(src) != before or not dest.is_file() or source.digest(dest) != digest or stamp(src) != before:
-            raise ValueError('目标或来源已变化，保留源文件')
         try:
-            src.unlink()
-        except OSError as exc:
-            raise ValueError('已导入，但无法移除源文件') from exc
+            _finish_move(src, dest, digest, before)
+        except Exception as exc:
+            raise ValueError('目标已写入，来源未移除，请核对两处文件：' + str(exc)) from exc
 
 
 def import_paths(paths, target, move, *, paste=False):

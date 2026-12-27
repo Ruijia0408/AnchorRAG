@@ -272,7 +272,7 @@ def single() -> int:
             write('warnings.json', {'warnings': warnings})
             write('quality.json', checked)
             report = {
-                'schema': 8, 'visual': structure.stats(db),
+                'schema': 9, 'visual': structure.stats(db),
                 'review': len(checked['review']), 'possible_conflicts': len(checked['possible_conflicts']),
                 'files': count, 'found': len(snapshot), 'chunks': chunks,
                 'warnings': len(warnings), 'finished': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -290,7 +290,8 @@ def single() -> int:
             raise
 
 
-def fingerprint() -> str:
+def fingerprint(*, legacy=False) -> str:
+    from source import change_time
     if not DOCS.is_dir():
         raise RuntimeError('资料目录不可用')
     docs_resolved = DOCS.resolve()
@@ -298,7 +299,10 @@ def fingerprint() -> str:
     for p in sorted(DOCS.rglob('*')):
         if p.is_file() and not p.name.startswith('~$') and p.resolve().is_relative_to(docs_resolved):
             st = p.stat()
-            h.update(repr((str(p), st.st_mtime_ns, st.st_size)).encode())
+            fields = (str(p), st.st_mtime_ns, st.st_size)
+            if not legacy:
+                fields += (st.st_dev, st.st_ino, change_time(p, st))
+            h.update(repr(fields).encode())
     return h.hexdigest()
 
 
@@ -334,9 +338,10 @@ def watch() -> int:
             elif retry > time.time():
                 status('上一轮报错，等待重试')
             else:
-                sig = fingerprint()
                 comp = get('complete.json')
-                if comp.get('schema') == 8 and sig == comp.get('fingerprint') and DB_PATH.exists():
+                # Retain a valid previous checkpoint until the next normal indexing pass.
+                sig = fingerprint(legacy=comp.get('schema') == 8)
+                if comp.get('schema') in (8, 9) and sig == comp.get('fingerprint') and DB_PATH.exists():
                     try:
                         import auto_tune
                         auto_tune.idle_step(g.checkpoint, _py(), status)

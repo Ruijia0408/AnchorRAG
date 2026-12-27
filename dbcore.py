@@ -102,12 +102,16 @@ def pack_json(obj) -> bytes:
     return json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+def atomic_write(path: Path, data: bytes, *, durable: bool = True) -> None:
     """Write bytes atomically with retry on transient Windows file locks."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f'.{uuid.uuid4().hex}{path.suffix}.tmp')
     try:
-        tmp.write_bytes(data)
+        with tmp.open('xb') as stream:
+            stream.write(data)
+            if durable:
+                stream.flush()
+                os.fsync(stream.fileno())
         for attempt in range(5):
             try:
                 os.replace(tmp, path)

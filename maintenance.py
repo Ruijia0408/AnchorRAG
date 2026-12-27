@@ -6,7 +6,6 @@ import platform
 import re
 import shutil
 import sqlite3
-import tempfile
 import time
 
 from dbcore import APP_VERSION, read_json, write_json
@@ -35,6 +34,8 @@ def backup_status(root):
 def snapshot(root, restore_id=None, weekly=False):
     folder = root / 'Background/backups'
     folder.mkdir(parents=True, exist_ok=True)
+    if folder.resolve() != folder:
+        raise ValueError('备份目录不能是链接')
     prefix = 'weekly' if weekly else 'manual'
     source = root
     if restore_id is not None:
@@ -44,14 +45,13 @@ def snapshot(root, restore_id=None, weekly=False):
         source = folder / restore_id
         if source.resolve() != source or not (source / 'snapshot.json').is_file():
             raise ValueError('找不到该备份')
-    size = sum((source / n).stat().st_size for n in DATABASES + PREFERENCES if (source / n).is_file())
+    # An online database may have most new pages in its write-ahead log.
+    inputs = DATABASES + PREFERENCES + tuple(n + '-wal' for n in DATABASES)
+    size = sum((source / n).stat().st_size for n in inputs if (source / n).is_file())
     if shutil.disk_usage(folder).free < size + MIN_FREE:
         raise ValueError('可用空间不足，操作后须至少保留 512 MB')
     target = folder / (prefix + datetime.now().strftime('-%Y%m%d-%H%M%S-%f'))
-    with tempfile.TemporaryDirectory(dir=folder) as tmp:
-        stage = Path(tmp) / 'snapshot'
-        transfer(source, stage, restore=restore_id is not None)
-        stage.rename(target)
+    transfer(source, target, restore=restore_id is not None)
     return target.name
 
 

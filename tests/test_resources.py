@@ -75,6 +75,54 @@ class ResourceTests(unittest.TestCase):
                 msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
 
     @unittest.skipUnless(sys.platform=='win32','Windows only')
+    def test_index_fingerprint_preserves_legacy_and_detects_replacement(self):
+        import idle_index
+        import os
+        with tempfile.TemporaryDirectory() as tmp, patch.object(idle_index, 'DOCS', Path(tmp).resolve()):
+            p = idle_index.DOCS / 'sample.md'
+            p.write_bytes(b'one')
+            st = p.stat().st_mtime_ns
+            old = idle_index.fingerprint(legacy=True)
+            new = idle_index.fingerprint()
+            other = p.with_suffix('.part')
+            other.write_bytes(b'two')
+            os.utime(other, ns=(st, st))
+            other.replace(p)
+            self.assertEqual(old, idle_index.fingerprint(legacy=True))
+            self.assertNotEqual(new, idle_index.fingerprint())
+
+    def test_cleanup_keeps_full_read_evidence_and_obeys_index_lock(self):
+        import catalog
+        import control
+        import documents
+        import source
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            docs = root / 'Documents'
+            docs.mkdir()
+            db = root / 'test.sqlite'
+            keep = root / ('a' * 64 + '.pdf')
+            orphan = root / ('b' * 64 + '.pdf')
+            for item in (keep, orphan):
+                item.write_bytes(b'cache')
+            with closing(sqlite3.connect(db)) as c:
+                catalog.schema(c)
+                structure.schema(c)
+                c.execute('create table unit(uid,h)')
+                c.execute("insert into unit values('keep', ?)", (keep.stem,))
+                c.executemany('insert into evidence values (?,?)', [('keep', b'x'), ('orphan', b'x')])
+                c.commit()
+            with patch.object(control, 'DB_PATH', db), patch.object(documents, 'BACKGROUND', root), \
+                    patch.multiple(source, docs=docs, cache=root), patch.object(catalog, 'docs', docs):
+                with documents.exclusive(), self.assertRaises(documents.IndexBusy):
+                    control.purge_removed()
+                self.assertTrue(orphan.exists())
+                control.purge_removed()
+                self.assertTrue(keep.exists())
+                self.assertFalse(orphan.exists())
+                with closing(sqlite3.connect(db)) as c:
+                    self.assertEqual(c.execute('select uid from evidence').fetchall(), [('keep',)])
+
     def test_recursive_watch_and_periodic_rescan(self):
         import control as c
         import source

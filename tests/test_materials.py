@@ -37,6 +37,90 @@ class MaterialTests(unittest.TestCase):
         with catalog.connection() as c:
             material_notes.save(c, path, text, previous)
 
+    def test_destination_changed_before_source_removal(self):
+        src = self.root / 'a.txt'
+        src.write_bytes(b'keep')
+        dst = self.folder / src.name
+        finish = file_import._finish_move
+        def replace(*args):
+            dst.write_bytes(b'edit')
+            finish(*args)
+        with patch.object(file_import, '_finish_move', side_effect=replace):
+            result = file_import.import_paths([src], 'course', True)
+        self.assertTrue(result['errors'])
+        self.assertEqual(src.read_bytes(), b'keep')
+        self.assertEqual(dst.read_bytes(), b'edit')
+
+    def test_flush_failure_preserves_original(self):
+        src = self.root / 'b.txt'
+        src.write_bytes(b'keep')
+        with patch.object(file_import.os, 'fsync', side_effect=OSError('disk full')):
+            result = file_import.import_paths([src], 'course', True)
+        self.assertTrue(result['errors'])
+        self.assertEqual(src.read_bytes(), b'keep')
+        self.assertFalse(list(self.folder.iterdir()))
+
+    def test_same_size_media_change_detaches_previous_transcript(self):
+        import media_v1
+        import os
+        import time
+        p = self.folder / 'sample.mp4'
+        p.write_bytes(b'old')
+        t = p.stat().st_mtime_ns
+        info = dict(kind='视频', seconds=1, audio=[1], subtitles=[])
+        with catalog.connection() as c, patch.object(media_v1, 'probe', return_value=info):
+            media_v1.register(c, p)
+            c.execute("update media_slot set state='done',transcript='old'")
+            time.sleep(0.02)
+            p.write_bytes(b'new')
+            os.utime(p, ns=(t, t))
+            media_v1.register(c, p)
+            row = c.execute('select h,transcript,state from media_info join media_slot using(path)').fetchone()
+            self.assertEqual(tuple(row), (source.digest(p), None, 'pending'))
+
+    def test_duplicate_files_do_not_inherit_ambiguous_notes(self):
+        old = self.folder / 'was.md'
+        old.write_text('same')
+        self.note(old, 'specific')
+        with catalog.connection() as c:
+            c.execute('create table stamp(path text primary key,h text,warn text)')
+            c.execute('insert into stamp values(?,?,?)', (str(old), source.key(old), ''))
+            c.commit()
+            old.rename(self.folder / 'first.md')
+            (self.folder / 'second.md').write_text('same')
+            with patch('structure.prune'):
+                catalog.reconcile(c)
+            self.assertEqual(material_notes.previews(c), {'course/was.md': 'specific'})
+
+    def test_download_name_race_keeps_other_file(self):
+        import media_fetch
+        from unittest.mock import MagicMock
+        module = MagicMock()
+        def fake_download(opts):
+            Path(opts['outtmpl'].replace('%(ext)s', 'mp4')).write_bytes(b'download')
+            return module.YoutubeDL.return_value
+        module.YoutubeDL.side_effect = fake_download
+        module.YoutubeDL.return_value.__enter__.return_value.extract_info.return_value = {'title':'Lesson'}
+        rename = Path.rename
+        first = self.folder / 'Lesson.mp4'
+        def collision(path, dst):
+            if dst == first:
+                first.write_bytes(b'external')
+            return rename(path, dst)
+        with patch.object(media_fetch, '_yt_dlp', return_value=module), \
+                patch.object(media_fetch, '_ffmpeg_dir', return_value=''), \
+                patch.object(source, 'cache', self.root), patch.object(source, 'root', self.root), \
+                patch.object(Path, 'rename', collision), patch.object(media_fetch.media_v1, 'register'):
+            result = media_fetch.download_url('https://example.org/synthetic', 'course')
+        self.assertEqual(first.read_bytes(), b'external')
+        self.assertEqual((self.docs / result['path']).read_bytes(), b'download')
+
+    def test_missing_distinguishes_access_failure(self):
+        item = self.folder / 'item.txt'
+        self.assertTrue(source.missing(item))
+        with patch.object(Path, 'stat', side_effect=PermissionError('busy')):
+            self.assertFalse(source.missing(item))
+
     def test_notes(self):
         item = self.folder / 'a.txt'
         item.write_text('a')
@@ -98,6 +182,18 @@ class MaterialTests(unittest.TestCase):
             names = [f'course/{n}.md' for n in range(1000)]
             notes = material_notes.lookup(c, names + names)
             self.assertEqual(list(notes.values()), ['parent', 'last'])
+
+    def test_import_preserves_named_stream(self):
+        src = self.root / 'stream.md'
+        src.write_bytes(b'body')
+        try:
+            Path(str(src) + ':notes').write_bytes(b'keep')
+        except OSError:
+            self.skipTest('volume has no named streams')
+        result = file_import.import_paths([src], 'course', True)
+        self.assertEqual(result, {'count': 1, 'errors': []})
+        self.assertEqual(Path(str(self.folder / src.name) + ':notes').read_bytes(), b'keep')
+        self.assertFalse(src.exists())
 
     def test_move_and_paste(self):
         src = self.root / 'files'

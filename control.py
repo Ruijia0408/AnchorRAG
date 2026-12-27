@@ -336,11 +336,15 @@ def jobs() -> list[dict]:
 def sync_moved() -> None:
     if not DB_PATH.exists() or not DOC.is_dir():
         return
+    import documents
+    if sync_busy():
+        return
     try:
-        with open_db(DB_PATH, timeout=1.5) as c:
+        with documents.exclusive(), open_db(DB_PATH, timeout=1.5) as c:
+            documents.recover_moves(c)
             if catalog.reconcile(c):
                 snapshots.clear()
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, documents.IndexBusy):
         pass
 
 
@@ -656,8 +660,13 @@ def _list_subdirs() -> list[str]:
 
 
 def overview() -> dict:
+    import documents
+    move_warning = ''
     with LOCK:
-        sync_moved()
+        try:
+            sync_moved()
+        except documents.MoveConflict as exc:
+            move_warning = str(exc)
     import library3
 
     data = listing()
@@ -676,6 +685,7 @@ def overview() -> dict:
         'update': update_snapshot(),
         'dirs': _list_subdirs(),
         'notePreviews': note_previews,
+        'moveWarning': move_warning,
         'catalog': dashboard,
         'model': localvision.configured_model(),
         'model_active': localvision.default_model(),
@@ -944,8 +954,13 @@ def start_fetch(d: dict) -> dict:
 
 
 def purge_removed() -> dict:
-    if sync_busy():
-        raise ValueError('当前有索引任务正在运行，请等待完成或暂停后再清理')
+    import documents
+    with documents.exclusive():
+        return _purge_locked()
+
+
+def _purge_locked():
+    import documents
     import source
     import structure
 
@@ -954,6 +969,7 @@ def purge_removed() -> dict:
 
     doc_rows = media_rows = disk_files = freed_bytes = 0
     with open_db(DB_PATH, timeout=30.0) as c:
+        documents.recover_moves(c)
         catalog.reconcile(c)
         tables = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
 
@@ -965,7 +981,10 @@ def purge_removed() -> dict:
             if 'source_page' in tables:
                 for tbl in ('outline', 'node', 'branch', 'evidence', 'second_pass', 'ink'):
                     if tbl in tables:
-                        doc_rows += drop(f'delete from {tbl} where not exists(select 1 from source_page where source_page.uid={tbl}.uid)')
+                        sql = f'delete from {tbl} where not exists(select 1 from source_page where source_page.uid={tbl}.uid)'
+                        if 'unit' in tables:
+                            sql += f' and not exists(select 1 from unit where unit.uid={tbl}.uid)'
+                        doc_rows += drop(sql)
             before_vec = c.execute('select count(*) from vec').fetchone()[0] if 'vec' in tables else 0
             structure.prune(c)
             if 'vec' in tables:
@@ -987,6 +1006,8 @@ def purge_removed() -> dict:
                     if tbl in tables:
                         media_rows += drop(f'delete from {tbl} where not exists(select 1 from video_event where video_event.frame={tbl}.frame)')
         live_h = {r[0] for r in c.execute('select distinct h from stamp')} if 'stamp' in tables else set()
+        if 'unit' in tables:
+            live_h.update(r[0] for r in c.execute('select distinct h from unit'))
         live_frames = {r[0] for r in c.execute('select distinct frame from video_event')} if 'video_event' in tables else set()
         try:
             c.execute('pragma wal_checkpoint(TRUNCATE)')
@@ -998,6 +1019,8 @@ def purge_removed() -> dict:
     def _rm(fp: Path) -> None:
         nonlocal disk_files, freed_bytes
         try:
+            if arch.is_junction() or arch.is_symlink() or fp.resolve() != fp:
+                return
             sz = fp.stat().st_size
             fp.unlink()
             disk_files += 1
@@ -1006,16 +1029,16 @@ def purge_removed() -> dict:
             pass
 
     vdir = arch / 'VideoV3'
-    if vdir.is_dir():
+    if 'video_event' in tables and vdir.is_dir():
         for fp in vdir.rglob('*.png'):
             if _RE_HEX64.match(fp.stem) and fp.stem not in live_frames:
                 _rm(fp)
     d3 = arch / 'v3'
-    if d3.is_dir():
+    if 'stamp' in tables and d3.is_dir():
         for fp in d3.iterdir():
             if fp.is_file() and len(fp.name) > 65 and fp.name[64] == '-' and _RE_HEX64.match(fp.name[:64]) and fp.name[:64] not in live_h:
                 _rm(fp)
-    if arch.is_dir():
+    if 'stamp' in tables and arch.is_dir():
         for fp in arch.glob('*.pdf'):
             if _RE_HEX64.match(fp.stem) and fp.stem not in live_h:
                 _rm(fp)
@@ -1030,7 +1053,7 @@ def _handle_video_frame(d: dict) -> bytes:
     st = p.stat()
     with catalog.connection() as c:
         row = c.execute('select h from media_info where path=? and bytes=? and mtime=?', (str(p), st.st_size, st.st_mtime_ns)).fetchone()
-        if not row:
+        if not row or catalog.key(p) != row[0]:
             raise ValueError('视频已变更')
         frame = c.execute('select frame from video_event where job=? and t=?', (video3.key(row[0]), int(d['time']))).fetchone()
         if not frame:
@@ -1086,30 +1109,46 @@ def _handle_index(_d: dict) -> dict:
 
 
 def _send_to_recycle_bin(path: Path) -> None:
-    """Move a file to the Windows Recycle Bin using Shell32 SHFileOperationW (stdlib ctypes)."""
-    import ctypes
-    from ctypes import wintypes
+    """Require the Windows recycle operation, never retry as permanent deletion."""
+    import pythoncom
+    from win32com.server.exception import COMException
+    from win32com.server.policy import DefaultPolicy
+    from win32com.shell import shell, shellcon
 
-    class SHFILEOPSTRUCTW(ctypes.Structure):
-        _fields_ = [
-            ('hwnd', wintypes.HWND),
-            ('wFunc', wintypes.UINT),
-            ('pFrom', wintypes.LPCWSTR),
-            ('pTo', wintypes.LPCWSTR),
-            ('fFlags', ctypes.c_uint16),
-            ('fAnyOperationsAborted', wintypes.BOOL),
-            ('hNameMappings', ctypes.c_void_p),
-            ('lpszProgressTitle', wintypes.LPCWSTR),
-        ]
+    class RecycleOnly:
+        _com_interfaces_ = [shell.IID_IFileOperationProgressSink]
+        _public_methods_ = ['PreDeleteItem', 'PostDeleteItem', 'UpdateProgress',
+                            'StartOperations', 'FinishOperations', 'ResetTimer',
+                            'PauseTimer', 'ResumeTimer']
 
-    op = SHFILEOPSTRUCTW()
-    op.wFunc = 3  # FO_DELETE
-    paths = path if isinstance(path, list) else [path]
-    op.pFrom = '\0'.join(str(p.resolve()) for p in paths) + '\0\0'
-    op.fFlags = 0x0040 | 0x0010 | 0x0004 | 0x0400  # FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
-    rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
-    if rc != 0 or op.fAnyOperationsAborted:
-        raise OSError(f'移入回收站失败（错误码 {rc}）')
+        def PreDeleteItem(self, flags, item):
+            if not flags & shellcon.TSF_DELETE_RECYCLE_IF_POSSIBLE:
+                raise COMException(desc='无法使用回收站，已取消', scode=-2147467260)
+
+        def PostDeleteItem(self, *args):
+            pass
+
+        UpdateProgress = StartOperations = FinishOperations = PostDeleteItem
+        ResetTimer = PauseTimer = ResumeTimer = PostDeleteItem
+
+    pythoncom.CoInitialize()
+    try:
+        op = pythoncom.CoCreateInstance(shell.CLSID_FileOperation, None, pythoncom.CLSCTX_ALL,
+                                       shell.IID_IFileOperation)
+        recycle_on_delete = 0x00080000
+        op.SetOperationFlags(recycle_on_delete | shellcon.FOF_ALLOWUNDO | shellcon.FOF_NOERRORUI |
+                             shellcon.FOFX_EARLYFAILURE | shellcon.FOF_NOCONFIRMATION |
+                             shellcon.FOF_SILENT | shellcon.FOF_WANTNUKEWARNING)
+        sink = pythoncom.WrapObject(DefaultPolicy(RecycleOnly()), shell.IID_IFileOperationProgressSink,
+                                    pythoncom.IID_IUnknown)
+        for p in path if isinstance(path, list) else [path]:
+            item = shell.SHCreateItemFromParsingName(str(catalog.safe(p)), None, shell.IID_IShellItem)
+            op.DeleteItem(item, sink)
+        op.PerformOperations()
+        if op.GetAnyOperationsAborted():
+            raise OSError('移入回收站未完成，请刷新确认')
+    finally:
+        pythoncom.CoUninitialize()
 
 
 def _clean_rel_parts(raw: str) -> list[str]:
@@ -1165,10 +1204,13 @@ def dispatch(action: str, d: dict):
     if action == 'materialNote':
         import documents
         import material_notes
-        with LOCK, catalog.connection() as c:
-            path = documents.selected([d['path']])[0]
-            if 'body' not in d:
+        if 'body' not in d:
+            with LOCK, catalog.connection() as c:
+                path = documents.selected([d['path']])[0]
                 return material_notes.lookup(c, [catalog.rel(path)])
+        with LOCK, documents.exclusive(), catalog.connection() as c:
+            documents.recover_moves(c)
+            path = documents.selected([d['path']])[0]
             return material_notes.save(c, path, d['body'], d.get('previous',''))
     if action in ('chooseImport', 'pasteImport'):
         import documents
@@ -1203,7 +1245,8 @@ def dispatch(action: str, d: dict):
         webbrowser.open(f'https://github.com/{UPDATE_REPO}/issues/new/choose')
         return {'ok': True}
     if action in ('correct', 'create', 'undo', 'assign'):
-        with LOCK:
+        import documents
+        with LOCK, documents.exclusive():
             r = catalog.action(action, d)
             inventory(True)
             return r
@@ -1309,7 +1352,9 @@ def dispatch(action: str, d: dict):
         webbrowser.open(url)
         return {'ok': True}
     if action == 'mkdir':
-        return _handle_mkdir(d)
+        import documents
+        with LOCK, documents.exclusive():
+            return _handle_mkdir(d)
     if action == 'mcpConfig':
         return _handle_mcp_config()
     if action == 'installDsh':
@@ -1337,7 +1382,9 @@ def ingest(handler, name: str, size: int) -> dict:
         raise ValueError('文件为空或文档大于 2GB')
     digest = hashlib.sha256()
     media_info = None
-    with IMPORT_LOCK:
+    import documents
+    with IMPORT_LOCK, documents.exclusive():
+        catalog.safe(p)
         p.parent.mkdir(exist_ok=True, parents=True)
         if p.exists():
             raise ValueError('同名文件已存在，未覆盖')
@@ -1354,6 +1401,8 @@ def ingest(handler, name: str, size: int) -> dict:
                     fh.write(chunk)
                     digest.update(chunk)
                     left -= len(chunk)
+                fh.flush()
+                os.fsync(fh.fileno())
             if is_media:
                 media_info = catalog.media_v1.probe(tmp)
             if p.exists():
@@ -1361,11 +1410,11 @@ def ingest(handler, name: str, size: int) -> dict:
             tmp.rename(p)
         finally:
             tmp.unlink(missing_ok=True)
-    if parts[0] != catalog.INBOX:
-        with catalog.connection() as c:
-            catalog.record(c, catalog.rel(p), catalog.rel(p), digest.hexdigest(), '手动指定', '已导入指定课程', 'done')
-            if is_media:
-                catalog.media_v1.register(c, p, digest.hexdigest(), media_info)
+        if parts[0] != catalog.INBOX:
+            with catalog.connection() as c:
+                catalog.record(c, catalog.rel(p), catalog.rel(p), digest.hexdigest(), '手动指定', '已导入指定课程', 'done')
+                if is_media:
+                    catalog.media_v1.register(c, p, digest.hexdigest(), media_info)
     return {'imported': p.name}
 
 

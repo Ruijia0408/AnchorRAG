@@ -23,6 +23,18 @@ class SearchPerformance(unittest.TestCase):
             cache.cache_clear()
             self.addCleanup(cache.cache_clear)
 
+    def test_same_size_in_place_edit_with_preserved_timestamp(self):
+        import time
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fixed.txt'
+            path.write_bytes(b'old')
+            old = source.key(path)
+            t = path.stat().st_mtime_ns
+            time.sleep(0.02)
+            path.write_bytes(b'new')
+            os.utime(path, ns=(t, t))
+            self.assertNotEqual(old, source.key(path))
+
     def test_scoped_changes(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(source, 'docs', Path(tmp)), \
                 closing(sqlite3.connect(':memory:')) as db:

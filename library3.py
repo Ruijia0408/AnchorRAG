@@ -563,11 +563,20 @@ def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
         raise ValueError('一次1至12张卡')
     ok = []
     retry = []
+    seen = set()
     for entry in cards:
+        unit = entry.get('unit') if isinstance(entry, dict) else None
         try:
+            if type(unit) is not int or unit < 1:
+                raise ValueError('unit 应为正整数')
+            if unit in seen:
+                raise ValueError('同一批次的单元不能重复，已保留前一张')
             data = dict(entry)
-            n = int(data.pop('unit'))
-            if data.pop('accept', False):
+            n = data.pop('unit')
+            accept = data.pop('accept', False)
+            if type(accept) is not bool:
+                raise ValueError('accept 应为布尔值')
+            if accept:
                 if stage != 'review' or data:
                     raise ValueError('仅可接受无修改的复核卡')
                 with db() as c:
@@ -585,8 +594,11 @@ def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
                 raise ValueError('portable 应为布尔值')
             full_save(job, n, stage, **data)
             ok.append(n)
+            seen.add(n)
         except (ValueError, TypeError, KeyError) as exc:
-            retry.append({'unit': entry.get('unit'), 'error': str(exc)})
+            retry.append({'unit': unit, 'error': str(exc)})
+        except sqlite3.OperationalError as exc:
+            retry.append({'unit': unit, 'error': '数据库写入未确认，请核对任务进度后重试：' + str(exc)[:120]})
     return {'saved': ok, 'retry': retry}
 
 

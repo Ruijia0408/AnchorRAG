@@ -21,6 +21,35 @@ class UpdateTests(unittest.TestCase):
     def apply(self):
         updater.apply(self.root, '1.0.5', '1.0.6', self.old, self.new)
 
+    def test_corrupt_rollback_preflights_all_files(self):
+        import json
+        with patch.object(updater, 'probe', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply()
+        journal = self.root / 'Background/update-pending.json'
+        folder = self.root / 'Background/updates' / json.loads(journal.read_bytes())['backup']
+        (folder / 'control.py').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError, '校验失败'):
+            updater.recover(self.root)
+        self.assertTrue(journal.exists())
+        for name, body in self.new.items():
+            self.assertEqual((self.root / name).read_bytes(), body)
+        (folder / 'control.py').write_bytes(self.old['control.py'])
+        updater.recover(self.root)
+        updater.recover(self.root)
+        self.assertFalse(journal.exists())
+
+    def test_recovery_preserves_external_edits(self):
+        with patch.object(updater, 'probe', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.apply()
+        new_file = self.root / 'added.py'
+        new_file.write_bytes(b'edited')
+        with self.assertRaisesRegex(ValueError, '保留现场'):
+            updater.recover(self.root)
+        self.assertEqual(new_file.read_bytes(), b'edited')
+        self.assertEqual((self.root / 'VERSION').read_bytes(), self.new['VERSION'])
+
     def test_release_only_and_allowlist(self):
         for tag in ('1.0.6-rc1', 'main', '../1.0.6', '1.2'):
             with self.assertRaises(ValueError):

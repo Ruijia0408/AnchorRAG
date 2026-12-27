@@ -580,6 +580,7 @@ function home() {
   mainTarget().innerHTML =
     pagehead('知识库总览', '', btn('guideModal', '使用指引', 'info', 'white') + btn('new', '新建知识库', 'plus', 'white') + btn('importHub', '导入资料', 'upload', 'green'))
     + `<section class="panel hero heroFull">${hero()}</section>`
+    + (D.moveWarning ? '<section class="panel" role="alert"><b>资料移动需要核对</b><p>' + esc(D.moveWarning) + '</p><p>文件已保留。请在资源管理器中核对两处内容，确认原件位置后刷新。</p></section>' : '')
     + guideCard()
     + inboxBar
     + libraryCards()

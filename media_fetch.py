@@ -1,6 +1,6 @@
 """Online video URL probe and local download into Documents/ via yt-dlp + FFmpeg."""
 from pathlib import Path
-import ipaddress, os, re, shutil, socket, tempfile, urllib.parse
+import ipaddress, re, tempfile, urllib.parse
 import catalog, media_v1, source
 
 QUALITIES = {
@@ -31,7 +31,7 @@ def check_url(url: str) -> str:
 def clean_name(name: str, fallback: str = 'video') -> str:
     s = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', ' ', (name or '').strip())
     s = re.sub(r'\s+', ' ', s).strip(' .')
-    if not s or os.path.isreserved(s):
+    if not s or catalog.reserved(s):
         s = fallback
     return s[:100].rstrip(' .') or fallback
 
@@ -59,7 +59,7 @@ def resolve_target(shelf: str, subfolder: str = '') -> Path:
 def unique_stem(folder: Path, stem: str, ext: str) -> str:
     cand = stem
     n = 2
-    while (folder / (cand + ext)).exists():
+    while (folder / (cand + ext)).exists() or catalog.speech.sidecars(folder / (cand + ext)):
         cand = f'{stem} ({n})'
         n += 1
     return cand
@@ -112,6 +112,7 @@ def download_url(url: str, shelf: str, quality: str = '720p', subtitles: bool = 
     if quality not in QUALITIES:
         quality = '720p'
     dest = resolve_target(shelf, subfolder)
+    folder_id = dest.stat().st_ino
     yt_dlp = _yt_dlp()
 
     def hook(d):
@@ -171,24 +172,38 @@ def download_url(url: str, shelf: str, quality: str = '720p', subtitles: bool = 
         if not media_files:
             raise ValueError('下载完成但未生成可识别的音视频文件')
         main_file = max(media_files, key=lambda x: x.stat().st_size)
-        stem = unique_stem(dest, title, main_file.suffix.lower())
-        final_media = dest / (stem + main_file.suffix.lower())
-        shutil.move(str(main_file), str(final_media))
-
+        if catalog.safe(dest).stat().st_ino != folder_id:
+            raise ValueError('下载期间目标目录已变化，请重新选择')
+        if not main_file.stat().st_size or main_file.is_symlink():
+            raise ValueError('下载未生成有效的普通文件')
+        ext = main_file.suffix.lower()
         saved_subs = []
+        # On Windows rename refuses to overwrite, including a concurrent external copy.
+        # Never fall back to a direct copy into an existing destination.
+        for _ in range(20):
+            stem = unique_stem(dest, title, ext)
+            final_media = catalog.safe(dest / (stem + ext))
+            try:
+                main_file.rename(final_media)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise ValueError('目标目录持续发生同名冲突')
         for sf in tmp_dir.iterdir():
-            if sf.is_file() and sf.suffix.lower() in ('.srt', '.vtt', '.ass', '.ssa'):
-                # Match speech.py sidecar naming: <stem>.srt or <stem>.<lang>.srt
+            if (sf.is_file() and not sf.is_symlink() and sf.name.startswith('media.')
+                    and sf.suffix.lower() in ('.srt', '.vtt', '.ass', '.ssa')):
                 tail = sf.name[len('media'):]
-                target_sub = dest / (stem + tail)
-                if not target_sub.exists():
-                    shutil.move(str(sf), str(target_sub))
-                    saved_subs.append(target_sub.relative_to(source.docs).as_posix())
+                target_sub = catalog.safe(dest / (stem + tail))
+                try:
+                    sf.rename(target_sub)
+                except FileExistsError:
+                    continue
+                saved_subs.append(target_sub.relative_to(source.docs).as_posix())
 
-    with catalog.connection() as c:
-        if shelf != catalog.INBOX:
+    if shelf != catalog.INBOX:
+        with catalog.connection() as c:
             media_v1.register(c, final_media)
-            c.commit()
     (source.root / 'Background/complete.json').unlink(missing_ok=True)
     return dict(
         path=final_media.relative_to(source.docs).as_posix(),

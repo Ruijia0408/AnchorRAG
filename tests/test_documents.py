@@ -32,6 +32,71 @@ class DocumentManager(unittest.TestCase):
     def do(self, op, **kw):
         return documents.manage(dict(op=op, **kw), self.fail)
 
+    def test_interrupted_move_recovers_notes_and_index_once(self):
+        import material_notes
+        src = self.docs / self.names[0]
+        dst = self.docs / '复习' / src.name
+        with catalog.connection() as c:
+            c.execute('create table stamp(path text primary key,h text,warn text)')
+            c.execute('insert into stamp values(?,?,?)', (str(src), 'hash', ''))
+            c.commit()
+            material_notes.save(c, src, 'keep', '')
+        with patch.object(documents, '_apply_paths', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.do('move', paths=self.names[:1], target='复习')
+        self.assertTrue(dst.is_file())
+        with catalog.connection() as c:
+            documents.recover_moves(c)
+            documents.recover_moves(c)
+            self.assertEqual(c.execute('select path from stamp').fetchall()[0][0], str(dst))
+            self.assertEqual(material_notes.previews(c), {'复习/笔记.md': 'keep'})
+            self.assertFalse(c.execute('select * from pending_move').fetchall())
+
+    def test_rollback_does_not_remove_new_contents_of_copy(self):
+        dst = self.docs / '复习/第一章'
+        def fail(*args, **kwargs):
+            (dst / 'external.txt').write_text('external')
+            raise OSError('injected')
+        with patch.object(documents.material_notes, 'relocate', side_effect=fail):
+            with self.assertRaisesRegex(ValueError, '已保留'):
+                self.do('copy', paths=['数学/第一章'], target='复习')
+        self.assertEqual((dst / 'external.txt').read_text(), 'external')
+        self.assertTrue((self.docs / self.names[0]).is_file())
+
+    def test_move_rollback_conflict_preserves_both(self):
+        src = self.docs / self.names[0]
+        def conflict(*args):
+            src.write_bytes(b'new')
+            raise OSError('injected')
+        with patch.object(documents, '_apply_paths', side_effect=conflict):
+            with self.assertRaisesRegex(ValueError, '回退冲突'):
+                self.do('move', paths=self.names[:1], target='复习')
+        self.assertEqual(src.read_bytes(), b'new')
+        self.assertEqual((self.docs / '复习' / src.name).read_text('utf8'), '内容')
+
+    def test_partial_recycle_only_removes_missing_notes(self):
+        import material_notes
+        with catalog.connection() as c:
+            for name in self.names:
+                material_notes.save(c, self.docs / name, 'note', '')
+                c.commit()
+        def cancel(paths):
+            paths[0].rename(self.docs.parent / 'recycled')
+            raise OSError('cancel')
+        token = self.do('preview', paths=self.names)['stamp']
+        with self.assertRaisesRegex(OSError, 'cancel'):
+            documents.manage(dict(op='delete', paths=self.names, stamp=token), cancel)
+        with catalog.connection() as c:
+            self.assertEqual(material_notes.previews(c), {self.names[1]: 'note'})
+
+    def test_exclusive_lock_collision_and_release(self):
+        with patch.object(documents, 'BACKGROUND', self.docs.parent):
+            with documents.exclusive():
+                with self.assertRaises(documents.IndexBusy), documents.exclusive():
+                    self.fail('second writer acquired lock')
+            with documents.exclusive():
+                pass
+
     def test_recycle_detects_changes_and_includes_unlisted_files(self):
         paths = ['数学/第一章']
         stamp = self.do('preview', paths=paths)['stamp']

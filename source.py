@@ -55,18 +55,62 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(fh, 'sha256').hexdigest()
 
 
-def key(path: Path) -> str:
+def missing(path):
+    """Access denied, a busy drive or a disconnected share is not a confirmed removal."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def change_time(path, st):
+    """NTFS ChangeTime survives a restored last-write timestamp; Windows ctime is creation."""
+    if os.name != 'nt':
+        return st.st_ctime_ns
+    import ctypes
+    import win32file
+    # Request metadata only and allow existing readers, writers and renames.
+    share = win32file.FILE_SHARE_READ | win32file.FILE_SHARE_WRITE | win32file.FILE_SHARE_DELETE
+    try:
+        handle = win32file.CreateFile(str(path), 0, share, None, win32file.OPEN_EXISTING,
+                                      win32file.FILE_FLAG_BACKUP_SEMANTICS, None)
+    except win32file.error:
+        return None
+    try:
+        basic = (ctypes.c_longlong * 5)()
+        get_info = ctypes.windll.kernel32.GetFileInformationByHandleEx
+        if get_info(ctypes.c_void_p(int(handle)), 0, basic, ctypes.sizeof(basic)):
+            return basic[3]
+    finally:
+        handle.Close()
+    return None
+
+
+def revision(path):
     st = path.stat()
-    return cached_key(path, st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino)
+    return st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino, change_time(path, st)
+
+
+def key(path: Path) -> str:
+    stamp = revision(path)
+    if not stamp[-1]:
+        return digest(path)
+    return cached_key(path, *stamp)
 
 
 @functools.lru_cache(32768)
 def cached_key(path: Path, *stamp) -> str:
-    return digest(path)
+    value = digest(path)
+    if revision(path) != stamp:
+        raise OSError('读取期间原件已变化，请重试')
+    return value
 
 
 def atomic(path: Path, data: bytes) -> None:
-    atomic_write(path, data)
+    atomic_write(path, data, durable=not path.is_relative_to(cache))
 
 
 def pdf(path: Path) -> Path:

@@ -107,6 +107,17 @@ def installed_files(root, current):
     return archive(current)
 
 
+def _checksum(body):
+    return None if body is None else hashlib.sha256(body).hexdigest()
+
+
+def _read(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 def recover(root):
     journal = root / 'Background/update-pending.json'
     if not journal.exists():
@@ -115,17 +126,38 @@ def recover(root):
     folder = root / 'Background/updates' / record['backup']
     if not re.fullmatch(r'backup-[a-z0-9_]+', record['backup']):
         raise ValueError('无效的更新备份')
+    if folder.resolve() != folder or not folder.is_dir():
+        raise ValueError('更新备份目录异常')
+    if json.loads((folder / 'manifest.json').read_bytes()) != record:
+        raise ValueError('更新备份清单不匹配')
+    # Validate the entire rollback before changing any file. Support pre-checksum journals.
+    plan = []
     for name, existed in reversed(record['files'].items()):
         path = target(root, name)
-        if existed:
-            atomic_write(path, (folder / name).read_bytes())
-        else:
-            path.unlink(missing_ok=True)
+        saved = target(folder, name).read_bytes() if existed else None
+        current = _read(path)
+        if 'before' in record:
+            if _checksum(saved) != record['before'][name]:
+                raise ValueError(f'更新备份校验失败：{name}')
+            if _checksum(current) not in (record['before'][name], record['after'][name]):
+                raise ValueError(f'更新中断后文件已被修改，保留现场：{name}')
+        if current != saved:
+            plan.append((path, current, saved))
     receipt = root / 'Background/updates/installed.json'
-    if (folder / 'installed.json').is_file():
-        atomic_write(receipt, (folder / 'installed.json').read_bytes())
-    else:
+    original_receipt = _read(folder / 'installed.json')
+    if 'receipt' in record and _checksum(original_receipt) != record['receipt']:
+        raise ValueError('更新前安装记录校验失败')
+    for path, current, saved in plan:
+        if _read(path) != current:
+            raise ValueError(f'回滚期间文件已变化：{path.name}')
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, saved)
+    if original_receipt is None:
         receipt.unlink(missing_ok=True)
+    else:
+        atomic_write(receipt, original_receipt)
     journal.unlink()
 
 
@@ -162,6 +194,8 @@ def apply(root, current, latest, old, new):
             raise ValueError(f'{name} 有本地修改，已停止自动覆盖')
         changed[name] = original
     backups = root / 'Background/updates'
+    if backups.resolve() != backups:
+        raise ValueError('更新备份目录不能是链接')
     backups.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix='backup-', dir=backups))
     for name, body in changed.items():
@@ -169,17 +203,26 @@ def apply(root, current, latest, old, new):
             atomic_write(folder / name, body)
     record = dict(backup=folder.name, files={n: b is not None for n, b in changed.items()})
     receipt = backups / 'installed.json'
-    if receipt.exists():
-        atomic_write(folder / 'installed.json', receipt.read_bytes())
+    previous = _read(receipt)
+    if previous is not None:
+        atomic_write(folder / 'installed.json', previous)
+    record.update(before={n: _checksum(body) for n, body in changed.items()},
+                  after={n: _checksum(new.get(n)) for n in changed},
+                  receipt=_checksum(previous))
     write_json(folder / 'manifest.json', record)
     write_json(journal, record)
     try:
         for name in changed:
+            if _read(target(root, name)) != changed[name]:
+                raise ValueError(f'更新期间文件已变化：{name}')
             if name in new:
                 atomic_write(root / name, new[name])
             else:
                 (root / name).unlink(missing_ok=True)
         probe(root)
+        for name, body in new.items():
+            if _read(target(root, name)) != body:
+                raise ValueError(f'更新后文件校验失败：{name}')
         write_json(receipt, dict(version=latest, hashes={
             name: hashlib.sha256(body).hexdigest() for name, body in new.items()
         }))

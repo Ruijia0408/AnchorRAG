@@ -224,9 +224,11 @@ def sync(db: sqlite3.Connection, gate=None, vision: bool = False, retry: bool = 
         import structure
 
         catalog.schema(db)
+        import documents
+        documents.recover_moves(db)
         if vision:
             catalog.process(db, gate)
-        catalog.media_v1.refresh(db, gate)
+        catalog.media_v1.refresh(db, gate, verify_legacy=vision)
         warnings: list[str] = []
         if vision:
             warnings += media_pipeline(db, gate, catalog.speech)
@@ -652,7 +654,9 @@ def video_frame(file: str, time_ms: int) -> lib.Picture:
     data = None
     with lib.db() as c:
         row = c.execute('select h,body from media_info where path=?', (str(p),)).fetchone()
-        h = row['h'] if row and row['h'] else key(p)
+        h = key(p)
+        if row and row['h'] != h:
+            raise ValueError('视频原件已变化，请先更新索引')
         info = json.loads(row['body']) if row and row['body'] else media_v1.probe(p)
         if not info.get('video'):
             raise ValueError('该文件不含视频轨')
@@ -668,6 +672,8 @@ def video_frame(file: str, time_ms: int) -> lib.Picture:
             fhash = video3.frame(p, info['video'][0]['index'], t)
             data = video3.image_path(fhash).read_bytes()
 
+    if key(p) != h:
+        raise ValueError('读取期间视频已变化，请重试')
     with Image.open(io.BytesIO(data)) as im:
         if max(im.size) > 1920:
             im.thumbnail((1920, 1920), Image.Resampling.LANCZOS)

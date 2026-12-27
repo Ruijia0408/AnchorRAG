@@ -643,6 +643,9 @@ def read_media(
                 'next': cursor + limit if len(data) > limit else None,
             }
         p = catalog.safe(catalog.docs / path)
+        current = c.execute('select h from media_info where path=?', (str(p),)).fetchone()
+        if not current or not p.is_file() or catalog.key(p) != current[0]:
+            return {'state': 'pending', 'warning': '音视频原件已变化，请更新索引', 'next': None}
         r = c.execute("""
             select l.job,i.mtime,i.bytes,l.side,m.state,l.detail,j.duration,j.source
             from speech_link l join media_info i on l.path=i.path and l.h=i.h

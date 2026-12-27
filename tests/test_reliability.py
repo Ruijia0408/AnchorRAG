@@ -20,6 +20,30 @@ except ImportError:
 
 
 class DatabaseTests(unittest.TestCase):
+    def test_batch_keeps_progress_and_rejects_ambiguous_units(self):
+        import library3
+        def save(job, unit, stage, **kwargs):
+            if unit == 2:
+                raise sqlite3.OperationalError('locked')
+        with patch.object(library3, 'full_save', side_effect=save) as save_one:
+            result = library3.save_batch('test', 'analysis', [
+                {'unit': 1}, None, {'unit': 1}, {'unit': 2}, {'unit': 3},
+                {'unit': 4, 'accept': 'false'}, {'unit': 5.4}, {'unit': True}])
+        self.assertEqual(result['saved'], [1, 3])
+        self.assertEqual(len(result['retry']), 6)
+        self.assertEqual(save_one.call_count, 3)
+
+    def test_atomic_flush_failure_keeps_previous_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'settings.json'
+            path.write_bytes(b'previous')
+            with patch.object(dbcore.os, 'fsync', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    dbcore.atomic_write(path, b'new')
+            self.assertEqual(path.read_bytes(), b'previous')
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+
     def test_other_connections_and_rollback(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / 'knowledge.sqlite'

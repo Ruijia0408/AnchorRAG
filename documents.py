@@ -5,6 +5,7 @@ import hashlib
 import os
 import secrets
 import shutil
+import tempfile
 import time
 
 import catalog
@@ -40,6 +41,14 @@ def leaf(name):
     return name
 
 
+class MoveConflict(ValueError):
+    pass
+
+
+class IndexBusy(ValueError):
+    pass
+
+
 @contextmanager
 def exclusive():
     import msvcrt
@@ -48,7 +57,7 @@ def exclusive():
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
-            raise ValueError('索引正在处理，请等待本轮结束再操作') from exc
+            raise IndexBusy('索引正在处理，请等待本轮结束再操作') from exc
         yield
 
 
@@ -62,7 +71,8 @@ def scan(paths):
             if item.is_symlink() or item.is_junction():
                 raise ValueError(f'包含链接，无法操作：{item.name}')
             st = item.stat()
-            h.update(repr((str(item), st.st_ino, st.st_mtime_ns, st.st_size)).encode())
+            changed = source.change_time(item, st)
+            h.update(repr((str(item), st.st_ino, st.st_mtime_ns, st.st_size, changed)).encode())
             if item.is_dir():
                 for child in sorted(item.iterdir()):
                     visit(child)
@@ -120,6 +130,40 @@ def update_index(c, pairs, deleting):
     c.executemany('delete from study_section where course=?', [(k,) for k in courses])
 
 
+def _identity(path):
+    st = path.stat()
+    return f'{st.st_dev}:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}'
+
+
+def _apply_paths(c, pairs):
+    material_notes.relocate(c, pairs)
+    update_index(c, pairs, False)
+    follow_moves(c, pairs)
+
+
+def recover_moves(c):
+    """Under sync.lock, reconcile interrupted moves without touching any originals."""
+    if not table_exists(c, 'pending_move'):
+        return
+    entries = c.execute('select src,dst,identity from pending_move order by rowid').fetchall()
+    if not entries:
+        return
+    moved = []
+    for old, new, identity in entries:
+        src, dst = resolve(old), resolve(new)
+        if src.exists() and _identity(src) == identity:
+            continue
+        if source.missing(src) and dst.exists() and _identity(dst) == identity:
+            moved.append((src, dst))
+        else:
+            raise MoveConflict(f'中断的移动无法自动核对，请检查原位置和目标：{old} → {new}')
+    with c:
+        c.execute('begin immediate')
+        if moved:
+            _apply_paths(c, moved)
+        c.execute('delete from pending_move')
+
+
 def apply_pairs(c, pairs, op):
     targets = set()
     for src, dst in pairs:
@@ -138,45 +182,64 @@ def apply_pairs(c, pairs, op):
                     for q in dst.parent.iterdir()
                 ):
                     raise ValueError('目标目录已有同名媒体，字幕可能冲突')
+    c.execute('pragma synchronous=FULL')
+    recover_moves(c)
     changed = []
+    if op != 'copy':
+        # Persist intent before the first rename. Completion and index edits commit together.
+        identities = {src: _identity(src) for src, _ in pairs}
+        with c:
+            c.execute('create table if not exists pending_move(src text primary key,dst text,identity text)')
+            c.executemany('insert into pending_move values(?,?,?)',
+                          [(catalog.rel(a), catalog.rel(b), identities[a]) for a, b in pairs])
     try:
         c.execute('begin immediate')
         for src, dst in pairs:
             if op == 'copy':
-                tmp = dst.with_name('.' + secrets.token_hex(12) + '.part')
-                try:
+                with tempfile.TemporaryDirectory(prefix='.copy-', dir=DOCS.parent) as staging:
+                    tmp = Path(staging) / 'payload.part'
                     if src.is_dir():
-                        shutil.copytree(src, tmp)
+                        shutil.copytree(src, tmp, symlinks=True)
+                        scan([tmp])
                     else:
                         shutil.copy2(src, tmp)
                     tmp.rename(dst)
-                finally:
-                    if tmp.is_dir():
-                        shutil.rmtree(tmp)
-                    else:
-                        tmp.unlink(missing_ok=True)
+                    changed.append((src, dst, None))
             else:
+                identity = identities[src]
+                if _identity(src) != identity:
+                    raise ValueError('移动期间来源已变化，请刷新')
                 src.rename(dst)
-            changed.append((src, dst))
-        material_notes.relocate(c, pairs, copy=op=='copy')
-        if op in ('move', 'rename'):
-            update_index(c, pairs, False)
-            follow_moves(c, pairs)
-        if op == 'copy':
+                changed.append((src, dst, identity))
+        if op != 'copy':
+            _apply_paths(c, pairs)
+            c.execute('delete from pending_move')
+        else:
+            material_notes.relocate(c, pairs, copy=True)
             for _, dst in pairs:
                 for item in (dst.rglob('*') if dst.is_dir() else [dst]):
                     if item.is_file() and item.suffix.lower() in catalog.MEDIA:
                         catalog.media_v1.register(c, item)
         c.commit()
-    except Exception:
+    except Exception as exc:
         c.rollback()
-        for src, dst in reversed(changed):
-            if op != 'copy':
-                dst.rename(src)
-            elif dst.is_dir():
-                shutil.rmtree(dst)
-            else:
-                dst.unlink()
+        if op == 'copy' and changed:
+            # A published folder may already contain files added by another application.
+            raise ValueError(f'复制未完成，已写入的 {len(changed)} 项已保留，请核对目标和备注') from exc
+        conflicts = []
+        for src, dst, identity in reversed(changed):
+            try:
+                if src.exists() or _identity(dst) != identity:
+                    conflicts.append(dst.name)
+                else:
+                    dst.rename(src)
+            except OSError:
+                conflicts.append(dst.name)
+        if conflicts:
+            raise ValueError('回退冲突，保留两处文件，请核对：' + '、'.join(conflicts[:5])) from exc
+        if op != 'copy':
+            with c:
+                c.execute('delete from pending_move')
         raise
 
 
@@ -234,6 +297,8 @@ def manage(d, recycle):
     info = scan(items)
     if op in ('preview', 'delete'):
         with catalog.connection() as c:
+            if op == 'delete':
+                recover_moves(c)
             refs = references(c, paths)
             info['references'] = len(refs)
             info['stamp'] = hashlib.sha256(repr((info['stamp'], sorted(refs))).encode()).hexdigest()
@@ -244,7 +309,7 @@ def manage(d, recycle):
             try:
                 recycle(items)
             finally:
-                removed = [(p, None) for p in items if not p.exists()]
+                removed = [(p, None) for p in items if source.missing(p)]
                 if removed:
                     material_notes.relocate(c, removed)
                     update_index(c, removed, True)

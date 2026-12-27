@@ -202,6 +202,9 @@ def recover(c) -> None:
     for seq, src, dst, h in c.execute("select seq,src,dst,h from intake where status='moving'"):
         a, b = safe(docs / src), safe(docs / dst)
         status = 'done' if not a.exists() and b.is_file() and key(b) == h else 'hold'
+        if status == 'done':
+            import material_notes
+            material_notes.relocate(c, [(a, b)])
         c.execute('update intake set status=? where seq=?', (status, seq))
 
 
@@ -473,12 +476,12 @@ def reconcile(c, sources=None) -> bool:
     sp_paths = {r[0] for r in c.execute('select distinct path from source_page')} if has_sp else set()
     filing_paths = {r[0] for r in c.execute('select path from filing')}
     all_db = set(stamp_rows) | sp_paths | filing_paths
-    vanished = [p for p in all_db if p not in present and not Path(p).is_file()]
+    vanished = [p for p in all_db if p not in present and source.missing(Path(p))]
     untracked = [p for p in sources if str(p) not in stamp_rows]
 
     has_media = table_exists(c, 'media_slot')
     media_db = {r[0] for r in c.execute('select path from media_slot').fetchall()} if has_media else set()
-    vanished_media = [p for p in media_db if not Path(p).is_file()]
+    vanished_media = [p for p in media_db if source.missing(Path(p))]
     new_media = [
         p for p in docs.rglob('*')
         if p.suffix.lower() in media_v1.MEDIA and p.is_file() and course(p) != INBOX
@@ -489,26 +492,32 @@ def reconcile(c, sources=None) -> bool:
         return False
 
     changed = False
-    vanished_by_h: dict[str, str] = {}
+    vanished_by_h: dict[str, str | None] = {}
     for old in vanished:
         h = stamp_rows.get(old, (None,))[0]
         if not h and old in sp_paths:
             r = c.execute('select h from source_page where path=? limit 1', (old,)).fetchone()
             h = r[0] if r else None
-        if h and h not in vanished_by_h:
-            vanished_by_h[h] = old
+        if h:
+            vanished_by_h[h] = old if h not in vanished_by_h else None
 
     migrated: set[str] = set()
     affected_courses: set[str] = set()
-    with c:
+    # Identical files can carry different labels. Infer moves only for unique pairs.
+    candidates = {}
+    if vanished_by_h:
         for new_p in untracked:
             try:
                 h = key(new_p)
             except OSError:
                 continue
-            old = vanished_by_h.pop(h, None)
-            if not old:
+            if vanished_by_h.get(h):
+                candidates[h] = new_p if h not in candidates else None
+    with c:
+        for h, new_p in candidates.items():
+            if new_p is None:
                 continue
+            old = vanished_by_h[h]
             new_s = str(new_p)
             import material_notes
             material_notes.relocate(c, [(Path(old), new_p)])
@@ -520,6 +529,8 @@ def reconcile(c, sources=None) -> bool:
                 pass
             affected_courses.add(course(new_p))
             warn = stamp_rows.get(old, (h, ''))[1]
+            if warn and warn.startswith(old):
+                warn = new_s + warn[len(old):]
             c.execute('delete from stamp where path=?', (old,))
             c.execute('insert or replace into stamp values(?,?,?)', (new_s, h, warn))
             if sp_paths:
