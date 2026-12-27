@@ -27,12 +27,12 @@ def render(image, path):
         doc.close()
 
 
-def prepare(folder):
+def prepare(folder, seed=98461):
     from PIL import Image, ImageDraw, ImageFont
     fonts = Path(os.environ['WINDIR'])/'Fonts'
     font = ImageFont.truetype(str(fonts/'arial.ttf'), 29)
     math_font = ImageFont.truetype(str(fonts/'cambria.ttc'), 30, index=1)
-    rng = random.Random(98461)
+    rng = random.Random(seed)
     tasks = []
     for i in range(10):
         kind = ('bar', 'table','line','table','bar')[i%5]
@@ -92,11 +92,29 @@ def gpu_check(first=False):
     return temp
 
 
+def measured_chart(c, model):
+    import anchor_qa
+    import rag
+    result = dict(check_page=dict(file=c['file'],page=1,source_id='S1'), warnings=[])
+    anchor_qa.inspect_page(c['prompt'],result,model,rag)
+    chart=result.get('vision',{}).get('chart',{})
+    readings=dict(zip(chart.get('labels',[]),chart.get('values',[])))
+    best=chart.get('max_ids',[])
+    delta=chart.get('differences',[])
+    got=[readings.get(i) for i in (1,3,5)]+[best[0] if len(best)==1 else None,
+                                           delta[0][2] if delta else None]
+    return json.dumps(dict(values=got,chart=chart,warnings=result['warnings']),ensure_ascii=False)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--gpu',action='store_true')
     parser.add_argument('--extract',action='store_true',help='Diagnostic only: read values then calculate locally')
+    parser.add_argument('--chart',action='store_true',help='Run the actual single-series inspection path')
+    parser.add_argument('--fresh',action='store_true')
     args = parser.parse_args()
+    if args.chart and args.extract:
+        parser.error('Choose one protocol')
     out,db = isolated('vision')
     import psutil
     if psutil.virtual_memory().available < 8*1024**3:
@@ -107,8 +125,8 @@ def main():
     db.ENGINE.mkdir()
     for f in [eng/'llama-server.exe',*eng.glob('*.dll')]:
         shutil.copyfile(f, db.ENGINE / f.name)
-    tasks = prepare(db.DOCS)
-    if args.extract:
+    tasks = prepare(db.DOCS, 601371 if args.fresh else 98461)
+    if args.extract or args.chart or args.fresh:
         tasks = [c for c in tasks if c['group']!='scan']
     save(out/'cases.json', tasks)
     if args.gpu:
@@ -116,7 +134,7 @@ def main():
         gpu_check(True)
         if not vision_device():
             raise RuntimeError('No Vulkan adapter')
-    save(out/'meta.json',dict(cpu=not args.gpu,protocol='extract' if args.extract else 'structured',model='4B',files={p.name:sha(p) for p in (db.MODELS/'Qwen3.5-4B').glob('*.gguf')}))
+    save(out/'meta.json',dict(cpu=not args.gpu,fresh=args.fresh,protocol='chart' if args.chart else 'extract' if args.extract else 'structured',model='4B',files={p.name:sha(p) for p in (db.MODELS/'Qwen3.5-4B').glob('*.gguf')}))
     with Batch(model='4B',cpu=not args.gpu) as model, (out/'rows.jsonl').open('x',encoding='utf8') as log:
         for c in tasks:
             budget()
@@ -132,7 +150,12 @@ def main():
             prompt = c['prompt'].split('只输出')[0].split('输出纯文本')[0] + '按顺序填写 JSON 的 values 数组。'
             if args.extract:
                 prompt = '按从左到右的顺序，抄录编号1、2、3、4、5对应的五个数据值。不要输出编号。填写JSON的values。'
-            text = model.qwen(img,{'prompt':prompt,'limit':900 if scan else 500,'schema':schema})
+            if args.chart:
+                import anchor_qa
+                prompt = anchor_qa.CHART_PROMPT
+                text = measured_chart(c, model)
+            else:
+                text = model.qwen(img,{'prompt':prompt,'limit':900 if scan else 500,'schema':schema})
             if text is None:
                 print('inference error',model.errors,flush=True)
                 model.failed.discard('qwen')

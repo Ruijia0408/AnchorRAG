@@ -71,3 +71,22 @@ Set-Location $src
 - 性能按单次调用记录，中位数与最近秩 P95 包含首次调用，不含题间资源等待。峰值为 Windows 进程工作集。索引规模、并发负载、温度和硬件变化都可能影响结果。
 - 检索按文章或知识点固定留出 20%，同知识点的关联问题在同组。视觉按整张图留出，语音与视频按位置划分，语速与分组有关。留出数据已经查看，同主题题目、同图子题、同段视频各时间点相互关联，不能视作独立随机样本。比较后续版本请先冻结配置，正式盲测另建未见题集。
 - 短卡片未覆盖长课件、复杂排版、手写推导、长视频语义、多说话人及真实私有库分布。格式与题目主题没有完全交叉，分格式差异只用于定位。流程测试检查程序状态，不给上层助手的分析深度打分。
+
+## 三项重点对照
+
+用同一套隔离环境运行以下命令。基线使用既有 course 和 vision 完整结果。额外的 contrast 需要在旧应用源码快照和新快照中各跑一次，使用相同版本的评测脚本。每个阶段的首行会打印独立结果目录。请串行执行，等待上一条命令返回。
+
+```powershell
+& $python -X utf8 benchmarks/vision.py --gpu --chart
+& $python -X utf8 benchmarks/vision.py --gpu --fresh
+& $python -X utf8 benchmarks/vision.py --gpu --fresh --chart
+& $python -X utf8 benchmarks/run.py course --focus pairs
+& $python -X utf8 benchmarks/run.py course --focus contrast
+& $python -X utf8 benchmarks/run.py course --focus evidence
+& $python -X utf8 benchmarks/report.py p0 --baseline $oldCourse --vision $oldVision --chart $chart --direct $newDirect --fresh $newChart --pairs $pairs --before $oldContrast --after $newContrast --evidence $evidence --out "$work/comparison"
+```
+
+- 传入各结果目录的路径。报告读取已完成的评测文件，对照组须使用相同模型、问题和目标标签。汇总生成 comparison.html 和 comparison.json。请保留旧批次，避免用新批次覆盖。阶段间对比不要求应用源码相同。
+- chart 经由日用原图核验函数，从图中提取编号与数值，再计算极值和差值。计分使用函数返回的读数、极值编号和差值。目标页由评测指定，不考查搜图，也不评价上层助手生成的文字。fresh 更换随机数但复用版式。第二阶段的 extract 是单独的诊断对照。
+- pairs 保留原课程的 50 个双证据问题和 10 个单问对照。contrast 在相同课程上额外加入十条校验记录，测试 10 个新组合问题、10 个确有记录的轮次和 10 个只在其他站点有记录的轮次。
+- evidence 保留原课程的 50 个无答案问题与 30 个有答案对照。统计 evidence.status 中的 needs_review。旧版没有这项显式提示，按未提示计，不把一般的原图核查提醒当成缺证据。这个指标衡量检索端警示行为。是否最终拒答正确、答案和来源是否形成完整论证，需要另评。

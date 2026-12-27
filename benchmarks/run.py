@@ -133,7 +133,10 @@ def main():
     ap.add_argument('suite', choices=['cmrc','course'])
     ap.add_argument('--cmrc', type=Path)
     ap.add_argument('--batch', action='store_true')
+    ap.add_argument('--focus',choices=['pairs','evidence','contrast'])
     args = ap.parse_args()
+    if args.focus and args.suite!='course':
+        ap.error('Focused probes require the course suite')
     out, db = isolated(args.suite)
     scope = 'Eval'
     folder = db.DOCS / scope
@@ -146,11 +149,20 @@ def main():
     if len({c['id'] for c in cases}) != len(cases):
         raise ValueError('Duplicate case')
     random.Random(417).shuffle(cases)
+    if args.focus=='pairs':
+        cases=[c for c in cases if c['group']=='cross' or
+               (c['group']=='application' and int(c['id'].split('-')[1])%10==0)]
+    elif args.focus=='evidence':
+        cases=[c for c in cases if not c['gold'] or
+               (c['group']!='cross' and int(c['id'].split('-')[1])%10==0)]
+    elif args.focus=='contrast':
+        from course import contrast
+        cases=contrast(folder, cases)
     save(out / 'cases.json', cases)
     import rag
     from asr_policy import cpu_threads
     models = {p: sha(db.MODELS / p) for p in ('rank.onnx','bge.onnx','rank.json','bge.json')}
-    meta = dict(suite=args.suite, version=db.APP_VERSION, threads=cpu_threads(), models=models,
+    meta = dict(suite=args.suite,focus=args.focus, version=db.APP_VERSION, threads=cpu_threads(), models=models,
                 batch=args.batch, python=sys.version.split()[0], ort=rag.ort.__version__,
                 files=len(list(folder.iterdir())), cases=sha(out / 'cases.json'),
                 sources={p.name: sha(p) for p in ROOT.glob('*.py')})
@@ -182,6 +194,7 @@ def main():
                                               for k,h in zip(refs,hits)))
             row = dict(**c, ranked=refs, scores=measures, seconds=elapsed, rss=proc.memory_info().rss,
                        peak=getattr(proc.memory_info(),'peak_wset',None), error=result.get('error',False),
+                       parts=result.get('subqueries',[]), evidence=result.get('evidence',{}),
                        ranking=result.get('ranking'), warnings=result.get('warnings',[]),
                        valid=sum((db.DOCS/h['file']).is_file() and bool(h.get('source_id')) for h in hits))
             log.write(json.dumps(row, ensure_ascii=False)+'\n')

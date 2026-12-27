@@ -82,3 +82,88 @@ class Evaluation(unittest.TestCase):
                     self.assertTrue((folder/key.split('#')[0]).is_file())
                     self.assertEqual(groups.setdefault(key,item['split']),item['split'])
             self.assertEqual(len(groups),100)
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_chart_ids_and_ties(self):
+        from anchor_qa import chart_facts
+        facts, text = chart_facts('表中编号8与3的差值和平均值',
+                                  '{"labels":[8,1,3],"values":[-1.5,9,9]}')
+        self.assertEqual(facts['max_ids'], [1,3])
+        self.assertEqual(facts['differences'], [[8,3,10.5]])
+        self.assertIn('算术平均 5.5', text)
+
+    def test_invalid_chart_data(self):
+        from anchor_qa import chart_facts
+        for labels,values in [([1,1],[1,2]), ([1,2],[3]), ([1,2],[0,True]),
+                              ([1,2],[1,float('nan')]),([1,2],[1,'2']), ([],[])]:
+            with self.assertRaises(ValueError):
+                chart_facts('',json.dumps(dict(labels=labels,values=values)))
+        with self.assertRaises(ValueError):
+            chart_facts('编号2和3的差值','{"labels":[1,2],"values":[3,5]}')
+
+    def test_question_boundaries(self):
+        from anchor_qa import subqueries, interleave
+        self.assertEqual(subqueries('分别说明动能和势能的定义。'), ['动能','势能'])
+        self.assertEqual(subqueries('水位下降怎么办？另外，温度过高怎么办？'),
+                         ['水位下降怎么办？','温度过高怎么办？'])
+        for query in ['请比较电压和电流','为什么要换电池？它可以充电吗？','“概念甲”和“概念乙”是什么？',
+                      '电流和电压的关系是什么？']:
+            self.assertEqual(subqueries(query), [])
+        self.assertEqual(interleave([[2,3,4],[2,6]]), [2,3,6,4])
+
+    @staticmethod
+    def answer(query,*texts):
+        from anchor_qa import prepare
+        return prepare(query, dict(hits=[dict(text=t,file='a.txt',page=1) for t in texts]))
+
+    def test_candidate_is_not_support(self):
+        from anchor_qa import INSUFFICIENT, messages
+        q = '海棠站第二轮的读数偏差百分比是多少？'
+        result = self.answer(q,'海棠站第1轮的读数偏差为15%。','雪松站第二轮的读数偏差为7%。')
+        self.assertEqual(result['evidence']['status'],'needs_review')
+        self.assertIn(INSUFFICIENT, messages(q,result)[0]['content'])
+        self.assertEqual(len(result['hits']),2)
+        self.assertEqual(result['hits'][1]['source_id'],'S2')
+        found = self.answer(q,'海棠站第2轮的读数偏差为6.5％。')
+        self.assertEqual(found['evidence']['status'],'unverified')
+        self.assertEqual(found['evidence']['checks'][0]['constraint_matches'],['S1'])
+
+    def test_application_and_no_source(self):
+        self.assertEqual(self.answer('谁是作者？')['evidence']['status'],'needs_review')
+        self.assertEqual(self.answer('第五次才投中概率多少？','几何分布')['evidence']['status'],'unverified')
+        self.assertEqual(self.answer('赛车在课件中如何介绍？','帆船运动')['evidence']['status'],'needs_review')
+        self.assertEqual(self.answer('“苹果”和“橘子”的区别','苹果','橘子')['evidence']['status'],'unverified')
+
+    def test_chart_check_path_and_fallback(self):
+        import anchor_qa
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with TemporaryDirectory() as temp:
+            batch = Mock(model='test')
+            batch.qwen.return_value = '{"labels":[1,2],"values":[25,30]}'
+            lib = SimpleNamespace(visual=lambda p: True, display=lambda *a: b'page')
+            rag_stub = SimpleNamespace(docs=Path(temp),lib=lib)
+            page = dict(file='chart.png',page=2,source_id='S1')
+            result = dict(check_page=page,warnings=[])
+            anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
+            self.assertEqual(result['vision']['chart']['differences'],[[1,2,5]])
+            self.assertEqual(result['vision']['source_id'],'S1')
+            batch.request.assert_not_called()
+            batch.qwen.return_value = '{"labels":[1,1],"values":[25,30]}'
+            batch.request.return_value = dict(choices=[dict(message=dict(content='核图'),finish_reason='stop')])
+            result = dict(check_page=page,warnings=[])
+            anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
+            self.assertNotIn('chart',result['vision'])
+            self.assertTrue(result['warnings'])
+            result = dict(check_page=dict(page,file='../external.png'),warnings=[])
+            anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
+            self.assertNotIn('vision',result)
+            self.assertEqual(batch.qwen.call_count,2)
+
+    def test_missing_subject_and_distributed_sources(self):
+        r = self.answer('电阻在课件中如何介绍？','本章讲电阻')
+        self.assertEqual(r['evidence']['status'],'unverified')
+        r = self.answer('“氧气”和“氢气”的区别','氧气')
+        self.assertEqual(r['evidence']['status'],'needs_review')
+        self.assertEqual(len(r['hits']),1)

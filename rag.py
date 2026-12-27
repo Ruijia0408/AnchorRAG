@@ -363,7 +363,7 @@ def _sync(db: sqlite3.Connection, gate) -> list[str]:
 
 
 def search(query: str, limit: int = 5, scope: str = '', text_only: bool = False, check_image: bool = True, batch_rank: bool = False, refresh: bool = False) -> dict:
-    """单课程问答，默认保留结构与笔记。仅需正文时 text_only=true 跳过结构和笔记，纯图片库请保留默认。图表公式默认回看一张候选原图，可传 check_image=false 关闭。默认检测指定范围的资料变化，refresh=true 强制全库同步。batch_rank 为实验选项。用 source_id 对应原文件和页码，vision 和 structures 为机器观察。"""
+    """单课程问答，默认保留结构与笔记。仅需正文时 text_only=true 跳过结构和笔记，纯图片库请保留默认。evidence.status 为 needs_review 时，表示正文证据不足需复查，unverified 也不代表答案已核实。图表公式默认回看一张候选原图，可传 check_image=false 关闭。默认检测指定范围的资料变化，refresh=true 强制全库同步。batch_rank 为实验选项。用 source_id 对应原文件和页码，vision 和 structures 为机器观察。"""
     import anchor_qa
     result = search_index(query, limit, refresh=True if refresh else None, scope=scope, text_only=text_only, enhance=True, batch_rank=batch_rank)
     if check_image and result.get('check_page'):
@@ -475,31 +475,58 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
         mark('load')
         locations = []
         if rows:
-            dense = matrix @ embedding()
-            lex = bm25.get_scores(q_terms)
-            mixed = dense + 0.15 * lex / max(float(np.max(lex)), 1e-8)
-            order = np.argsort(-mixed)
-            exact = phrase_rank.literal_indices(q, rows)
-            locations.extend(phrase_rank.locations(db, rows, exact, 'origin', docs, key))
-            candidates = phrase_rank.include(order, list(order[:max(12, limit * 2)]), exact)
-            try:
-                mark('recall')
-                scores = None
-                if batch_rank:
-                    try:
-                        scores = _batch_scores(q, tuple(rows[i][1] for i in candidates))
-                    except Exception as exc:
-                        warnings.append(f'批量重排回退为逐条推理 {exc}')
-                if scores is None:
-                    scores = [_score(q, rows[i][1]) for i in candidates]
-                ranked = sorted(candidates, key=dict(zip(candidates,scores)).get, reverse=True)
-                result['ranking'] = 'BGE-M3 + BM25 + BGE-reranker-v2-m3'
-            except Exception as exc:
-                warnings.append(f'重排序不可用 {exc}')
-                ranked = candidates
+            parts = anchor_qa.subqueries(q) if enhance and limit>=2 else []
 
-            mark('rerank')
-            ranked = phrase_rank.prioritize(ranked, exact)
+            def rank_part(part):
+                dense = matrix @ _query_vector(part)
+                lexical = bm25.get_scores(terms(part))
+                order = np.argsort(-(dense + 0.15 * lexical / max(float(np.max(lexical)), 1e-8)))
+                pool = list(order[:max(8, limit)])
+                literal = phrase_rank.literal_indices(part, rows)
+                pool = phrase_rank.include(order, pool, literal)
+                texts = tuple(rows[i][1] for i in pool)
+                if batch_rank:
+                    scores = _batch_scores(part, texts)
+                else:
+                    scores = [_score(part, text) for text in texts]
+                ranked = sorted(pool, key=dict(zip(pool, scores)).get, reverse=True)
+                return phrase_rank.prioritize(ranked, literal)
+
+            if parts:
+                try:
+                    groups = [rank_part(part) for part in parts]
+                    ranked = anchor_qa.interleave(groups)
+                    result['subqueries'] = parts
+                    result['ranking'] = 'BGE-M3 + BM25 + BGE-reranker-v2-m3 (per question)'
+                except Exception:
+                    warnings.append('分问检索不可用，已回退到完整问题。')
+                    parts = []
+            if not parts:
+                dense = matrix @ embedding()
+                lex = bm25.get_scores(q_terms)
+                mixed = dense + 0.15 * lex / max(float(np.max(lex)), 1e-8)
+                order = np.argsort(-mixed)
+                exact = phrase_rank.literal_indices(q, rows)
+                locations.extend(phrase_rank.locations(db, rows, exact, 'origin', docs, key))
+                candidates = phrase_rank.include(order, list(order[:max(12, limit * 2)]), exact)
+                try:
+                    mark('recall')
+                    scores = None
+                    if batch_rank:
+                        try:
+                            scores = _batch_scores(q, tuple(rows[i][1] for i in candidates))
+                        except Exception as exc:
+                            warnings.append(f'批量重排回退为逐条推理 {exc}')
+                    if scores is None:
+                        scores = [_score(q, rows[i][1]) for i in candidates]
+                    ranked = sorted(candidates, key=dict(zip(candidates,scores)).get, reverse=True)
+                    result['ranking'] = 'BGE-M3 + BM25 + BGE-reranker-v2-m3'
+                except Exception as exc:
+                    warnings.append(f'重排序不可用 {exc}')
+                    ranked = candidates
+
+                mark('rerank')
+                ranked = phrase_rank.prioritize(ranked, exact)
             if enhance:
                 ranked, trace = anchor_qa.select(q, ranked, rows, bm25, terms, limit)
                 if trace:

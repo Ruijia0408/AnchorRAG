@@ -80,3 +80,20 @@ def generate(folder):
         cases.append(case(f'near-{i}', 'missing', f'{rows[i][0]}课堂实验记录中，第三组实测的误差百分比是多少？',
                           [], split=split(i)))
     return cases
+
+
+def contrast(folder, cases):
+    """Fresh pairings plus nearly identical supported and unsupported questions."""
+    cards = {int(c['id'].split('-')[1]):c for c in cases if c['group']=='application'}
+    probes = []
+    for i, name in enumerate('松柏 流云 清溪 金泉 绿洲 海风 橡木 北岭 南湖 梅花'.split()):
+        a, b = cards[3*i+2], cards[91-2*i]
+        probes.append(case(f'double-{i}', 'fresh_pairs', a['query']+'还有，'+b['query'], a['gold']+b['gold']))
+        file = f'log{i}.txt'
+        label = f'{name}站'
+        (folder/file).write_text(f'{label}传感器校验。第{i+1}轮的读数偏差为{12+i}%。', encoding='utf8')
+        for known,round_no in [(True,i+1),(False,(i+1)%10+1)]:
+            q = f'{label}第{round_no}轮的读数偏差百分比是多少？'
+            probes.append(case(f'round-{i}-{known}', 'recorded' if known else 'unrecorded',
+                               q, [file+'#1'] if known else [], [f'{12+i}%'] if known else []))
+    return probes

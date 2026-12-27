@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from statistics import mean, median
 from run import metrics, sha, save
 
@@ -24,14 +25,28 @@ def read(p):
     return json.loads(p.read_bytes())
 
 
+FOCUS = dict(pairs=dict(cross=50, application=10),
+             evidence=dict(outside=25, missing=25, literal=10, application=10, formula=10),
+             contrast=dict(fresh_pairs=10,recorded=10,unrecorded=10),
+             chart=dict(bar=4,table=4,line=2), fresh=dict(bar=4,table=4,line=2))
+
+
 def load_run(folder, kind):
     done = read(folder/'complete.json')
     path = folder/'rows.jsonl'
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
-    if done != dict(sha=sha(path), rows=len(rows)) or Counter(x['group'] for x in rows)!=GROUPS[kind]:
+    if done != dict(sha=sha(path), rows=len(rows)) or Counter(x['group'] for x in rows)!=(FOCUS[kind] if kind in FOCUS else GROUPS[kind]):
         raise ValueError('Incomplete or altered results')
     meta = read(folder/'meta.json')
     cases = read(folder/'cases.json')
+    if kind in ('pairs','evidence','contrast'):
+        # The first pairs run predates the focus field. Its full group counts,
+        # case hash and every query and target are still checked against baseline.
+        if meta.get('focus')!=kind and not (kind=='pairs' and 'focus' not in meta):
+            raise ValueError('Wrong retrieval probe')
+        kind='course'
+    if kind in ('chart','fresh') and meta['protocol']!=('chart' if kind=='chart' else 'structured'):
+        raise ValueError('Wrong chart protocol')
     if kind in ('course','cmrc'):
         if sha(folder/'cases.json')!=meta['cases'] or kind!=meta['suite']:
             raise ValueError('Case hash or suite mismatch')
@@ -285,5 +300,112 @@ def main():
     (args.out/'report.html').write_text(page.replace('@@ROWS@@',details(rows)),encoding='utf8')
 
 
+def compare_p0(argv):
+    parser=argparse.ArgumentParser(description='Compare matched P0 probes in isolated output directories')
+    kinds=dict(baseline='course', vision='vision', chart='chart', direct='fresh', fresh='chart',
+               pairs='pairs', before='contrast', after='contrast', evidence='evidence')
+    for k in (*kinds,'out'):
+        parser.add_argument('--'+k,type=Path,required=True)
+    args=parser.parse_args(argv)
+    if any((p/'.git').exists() or (p/'knowledge.sqlite').exists() for p in args.out.resolve().parents):
+        raise ValueError('Choose an external report folder')
+    runs={}
+    meta={}
+    for k,kind in kinds.items():
+        folder=getattr(args,k).resolve(strict=True)
+        data,m=load_run(folder,kind)
+        runs[k]={r.get('id',r.get('file')):r for r in data}
+        meta[k]=dict(name=folder.name,sha=sha(folder/'rows.jsonl'))
+        if k=='baseline':
+            models=m['models']
+        if k=='vision':
+            weights=m['files']
+        if 'models' in m and m['models']!=models:
+            raise ValueError('Retrieval weights differ')
+        if 'files' in m and 'protocol' in m:
+            if m['files']!=weights or bool(m.get('fresh'))!=(k in ('direct','fresh')):
+                raise ValueError('Visual configuration differs')
+    sections=[]
+    scores=[]
+    for left,right in [('vision','chart'),('direct','fresh'),('baseline','pairs'),
+                       ('before','after'),('baseline','evidence')]:
+        for key,r in runs[right].items():
+            ref=runs[left][key]
+            if any(ref.get(f)!=r.get(f) for f in ('query','prompt','gold','group','answers','split')):
+                raise ValueError('Mismatched probe '+key)
+    pairs=runs['pairs']
+    groups=[
+        ('图表 · 原题','vision','chart',list(runs['chart'])),
+        ('图表 · 新数值','direct','fresh',list(runs['fresh'])),
+        ('双证据 · 全部','baseline','pairs',[i for i in pairs if i.startswith('pair-')]),
+        ('双证据 · 名称','baseline','pairs',[i for i in pairs if i.startswith('pair-') and int(i[-1])%2==0]),
+        ('双证据 · 场景','baseline','pairs',[i for i in pairs if i.startswith('pair-') and int(i[-1])%2]),
+        ('单问对照','baseline','pairs',[i for i in pairs if i.startswith('application-')])]
+    for group,title in [('fresh_pairs','新配对'),('unrecorded','缺失轮次'),('recorded','已记录轮次')]:
+        groups.append((title,'before','after',[k for k,r in runs['after'].items() if r['group']==group]))
+    for group in ('outside','missing','literal','application','formula'):
+        groups.append((LABELS[group],'baseline','evidence',[k for k,r in runs['evidence'].items() if r['group']==group]))
+    for title,left,right,ids in groups:
+        observed=[]
+        is_chart=right in ('chart','fresh')
+        is_review=right=='evidence' or (right=='after' and title!='新配对')
+        metric='正确项' if is_chart else '提示复核' if is_review else '前五全齐'
+        def marks(row):
+            if is_chart:
+                return row['correct']
+            if is_review:
+                return [row.get('evidence',{}).get('status')=='needs_review']
+            return [row['scores']['complete5']]
+        def value(row):
+            if is_chart:
+                return ' '.join(row['output'].split())
+            if is_review:
+                if row['error']:
+                    return '调用异常'
+                return '需复核' if marks(row)[0] else '未提示'
+            return '、'.join(row['ranked'])
+        for name in (left,right):
+            raw=[runs[name][i] for i in ids]
+            observed.append([v for r in raw for v in marks(r)])
+        a,b=observed
+        errors=[sum(bool(runs[name][i]['error']) for i in ids) for name in (left,right)]
+        if is_review and any(errors):
+            raise ValueError('Cannot count a failed search as an evidence judgement')
+        median_seconds=[round(median(runs[x][i]['seconds'] for i in ids),3) for x in (left,right)]
+        scores.append([title,metric,len(b),sum(a),sum(b),f'{100*(sum(b)-sum(a))/len(b):+.1f}',
+                       sum(y>x for x,y in zip(a,b)),sum(y<x for x,y in zip(a,b)),*median_seconds,*errors])
+        examples=[]
+        for i in ids:
+            old,new=runs[left][i],runs[right][i]
+            target=new['gold'] or '无答案'
+            examples.append([i,new.get('query',title),target,value(old),value(new)])
+        sections.append('<details><summary>'+escape(title)+'</summary>'+
+                        table('编号 问题 预期来源或数值 原结果 新结果',examples)+'</details>')
+    intro = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AnchorRAG · 三项优先优化实测</title><style>
+body{margin:3vw auto;padding:0 4vw;max-width:1350px;background:#f2f6f6;color:#143443;font:16px/1.7 system-ui}
+b,summary{color:#00685c}summary{cursor:pointer;font-weight:600;padding:9px}
+.scroll{overflow:auto;background:white;border-radius:10px;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;font-size:14px}
+td,th{padding:9px;text-align:right;white-space:nowrap;border-bottom:1px solid #dde6e7}
+th{background:#d6e9e6}td:first-child,th:first-child{text-align:left}
+details td{white-space:normal;text-align:left;min-width:140px;overflow-wrap:anywhere}
+details td:nth-child(2){min-width:245px}tr:hover{background:#eff8f7}</style>
+<b>ANCHORRAG　/　第三阶段</b><h1>三项优先优化实测</h1>
+<p>图表以子题计分，时间按整图计算。原结果为第二阶段结构化直接问答，新结果调用日用原图核验接口。
+新数值沿用相同版式。双证据要求两页都出现在前五条，名称和场景是总行的细分。</p>
+<p>提示复核统计明确的证据不足标记，旧版没有该字段。缺失轮次、无关问题和缺失数据应提示，其余有答案题关注误提示。
+未提示不代表答案可靠。时间为调用中位秒数，未扣除首次加载，不含资源等待。
+增加和减少按同题逐项计数，图表错误按整图计数。</p>"""
+    page=intro+table('任务 指标 样本 原 新 变化(百分点) 增加 减少 原耗时 新耗时 原异常 新异常',scores)
+    args.out.mkdir(parents=True,exist_ok=False)
+    save(args.out/'comparison.json',dict(scores=scores,runs=meta))
+    (args.out/'comparison.html').write_text(page+'<h2>逐项核查</h2>'+''.join(sections)+'</html>',encoding='utf8')
+
+
 if __name__=='__main__':
-    main()
+    if sys.argv[1:2]==['p0']:
+        compare_p0(sys.argv[2:])
+    else:
+        main()
