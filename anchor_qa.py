@@ -147,6 +147,38 @@ def evidence_check(q, result):
     return dict(status='needs_review' if needs else 'unverified', checks=checks)
 
 
+def assess(q, result):
+    """Review labels concern returned evidence only, not truth of a generated answer."""
+    evidence = result['evidence']
+    checks = evidence['checks']
+    page = result.get('check_page')
+    image = bool(page and (VISUAL.search(q) or result.get('review_pages')))
+    if result.get('possible_conflicts'):
+        label = 'conflict'
+    elif image:
+        label = 'verify_image'
+    elif all(c['reason'] for c in checks):
+        label = 'insufficient'
+    else:
+        # A verbatim span proves location, not the correctness of an assertion.
+        label = 'partial'
+        excerpts = re.fullmatch(r'(?:请)?(?:查找|定位|找到|搜索)(?:以下|这段)?(?:原文|原句|片段)?[：:\s]*'
+                                r'[“「"]([^”」"]{2,100})[”」"][。？?]?', q.strip())
+        if excerpts and not any(c['reason'] for c in checks):
+            ids = [h['source_id'] for h in result['hits'] if excerpts[1] in h['text']]
+            if ids:
+                evidence['direct_sources'] = ids
+                label = 'direct'
+    evidence['assessment'] = label
+    return {
+        'conflict':'存在可能冲突的表述，逐份核对所问对象、条件和版本，不能按排名裁决。',
+        'verify_image':'数字、符号和图文对应关系请核对原图，机器观察可能出错。',
+        'partial':'仅有候选或部分依据，逐项核实是否直接支持结论。',
+        'direct':'原文定位已匹配，不能据此推定其他陈述。',
+        'insufficient':INSUFFICIENT,
+    }[label]
+
+
 def prepare(q,result):
     hits=result['hits']
     for n,h in enumerate(hits,1):h['source_id']=f'S{n}'
@@ -161,6 +193,9 @@ def prepare(q,result):
             keys=anchors(q)
             h=max(pool,key=lambda x:sum(k in normalized(x['text']) for k in keys))
             result['check_page']={'file':h['file'],'page':h['page'],'source_id':h.get('source_id','V1')}
+    guide = assess(q, result)
+    if guide not in result['answer_guide']:
+        result['answer_guide']+=guide
     return result
 
 CHART = re.compile(r'图表|图中|表格|表中|横轴|柱状图|折线图|数据点')

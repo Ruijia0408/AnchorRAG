@@ -167,3 +167,17 @@ class EvidenceTests(unittest.TestCase):
         r = self.answer('“氧气”和“氢气”的区别','氧气')
         self.assertEqual(r['evidence']['status'],'needs_review')
         self.assertEqual(len(r['hits']),1)
+
+    def test_assessment_boundaries(self):
+        import anchor_qa
+        def assess(q, texts, **extra):
+            results = dict(hits=[dict(file='demo.txt',page=i,text=t) for i,t in enumerate(texts,1)], **extra)
+            return anchor_qa.prepare(q, results)['evidence']
+        q = '请定位原文“不得开启”'
+        self.assertEqual(assess(q,['紧急状态不得开启'])['direct_sources'], ['S1'])
+        self.assertEqual(assess(q,['紧急状态可以开启'])['assessment'], 'insufficient')
+        self.assertEqual(assess('为何不得开启？',['不得开启'])['assessment'], 'partial')
+        self.assertEqual(assess('图中最大值是多少？',['有一张图'])['assessment'], 'verify_image')
+        self.assertEqual(assess(q,['不得开启'],possible_conflicts=[{'type':'否定词'}])['assessment'], 'conflict')
+        parts=['请定位原文“不得开启”','请定位原文“电路图”']
+        self.assertEqual(assess('请分别查找', ['不得开启'],subqueries=parts)['assessment'], 'partial')
