@@ -122,3 +122,15 @@
 !/vision_session.py
 !/visual_cache.py
 !/visual_recovery.py
+!/benchmarks/
+!/benchmarks/course.py
+!/benchmarks/media.py
+!/benchmarks/README.md
+!/benchmarks/report.py
+!/benchmarks/run.py
+!/benchmarks/suite.py
+!/benchmarks/template.html
+!/benchmarks/topics.tsv
+!/benchmarks/vision.py
+!/benchmarks/workflows.py
+!/tests/test_evaluation.py

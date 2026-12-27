@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>AnchorRAG · 本地能力评测</title>
+<style>
+body{margin:0;background:#f3f6f6;color:#172f3f;font:15px/1.65 system-ui,"Microsoft Yahei",sans-serif}
+main,header div{max-width:1360px;margin:auto;padding:24px 3vw}
+header{background:#102f40;color:#fff}header b{letter-spacing:2px;color:#83e4c4}
+h1{margin:8px 0;font-size:clamp(24px,4vw,40px)}
+section{display:flex;gap:15px;flex-wrap:wrap}section article{flex:1 0 135px;border-top:2px solid #69dabc;padding-top:8px}
+strong{font-size:24px;display:block}p{max-width:100ch}summary,h2{font-size:21px;font-weight:650;margin:16px 0}
+summary{cursor:pointer;color:#006957}details{border-bottom:1px solid #bcd1d2}
+.scroll{overflow:auto;margin:14px 0 25px;border-radius:10px;border:1px solid #dbe4e5}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;background:white;font-size:14px}
+td,th{padding:9px 11px;text-align:right;white-space:nowrap;border-bottom:1px solid #e8eeee}
+th{background:#dceae9;color:#204251;position:sticky;top:0}tr:nth-child(even){background:#f8fbfb}
+td:first-child,th:first-child{text-align:left;font-weight:600}tr:hover{background:#def6ef}
+input{padding:9px;border-radius:6px;border:1px solid #9cb6b6;max-width:80%}
+#cases{max-height:70vh}#cases td{text-align:left;white-space:normal;min-width:65px;overflow-wrap:anywhere}
+#cases td:nth-child(n+3){min-width:175px}#cases td:last-child{min-width:255px}
+.flag td:first-child{border-left:4px solid #ca6b30}output{margin:12px;color:#06745b}
+</style>
+<header><div><b>ANCHORRAG　/　v@@VERSION@@　 ·　离线评测</b><h1>从检索到原始证据</h1>
+<section>@@CARDS@@</section>
+</div></header>
+<main><p>主测包括 500 道检索题、50 个图表子题、25 段合成语音、25 个视频定位点。另测 100 条公式和 4 段模型附带录音。公开中文阅读题与自制样本分别计分。每张图有多道题，视频来自同一段素材，题目之间有关联。留出组已经查看，后续可以跟踪回归，不能当作未见测试集。</p>
+<p>前 K 表示至少命中一页，召回表示找回的目标页比例，全齐要求全部目标页出现。含目标串要求命中页中的返回文本包含预设字符串。BM 为同库 BM25Plus 对照，胜负按前五条是否全齐统计。表内细分行和合计行有重叠。</p>
+<p>检索命中不保证回答正确。无答案时返回候选也无法证明编造。视觉使用指定提示与结构化输出，语音 CER 越低越好。抄录对照由程序计算最大值编号与差值。对照的逐条输出展示原始五个读数。</p>
+@@TABLES@@
+<p>来源按文件存在且带编号、文件与页码能在索引中找到分别计数。警告包括建议核对原图的提示，不能视为拒答或故障。检索用时包括搜索调用，视觉用时按整张图的模型调用计，均排除题间等待。峰值为检索进程或视觉模型进程的工作集，未统计显存及整个进程树。</p>
+<h2>逐条核查</h2>
+<p>橙色标记首位未中、证据不全、目标串缺失、无答案仍返回候选或其他偏差。文件名后的数字代表页码。</p>
+<input id="q" type="search" placeholder="搜索题目、文件名或组别" aria-label="筛选记录">
+<label><input id="flag" type="checkbox">只看标记项</label><output></output>
+<div class="scroll" id="cases"><table><thead><tr><th>类型</th><th>分组</th><th>输入</th><th>目标</th><th>实际结果</th></tr></thead>
+<tbody>@@ROWS@@</tbody></table></div>
+</main><script>
+const rows=Array.from(document.querySelectorAll('#cases tbody tr'));
+const field=document.querySelector('#q'),flag=document.querySelector('#flag');
+function filter(){
+ let n=0;
+ for(const row of rows){
+ row.hidden=(flag.checked&&!row.classList.contains('flag'))||!row.textContent.toLowerCase().includes(field.value.trim().toLowerCase());
+ if(!row.hidden)n++;
+ }
+ document.querySelector('output').textContent=n+' / '+rows.length+' 条记录';
+}
+field.oninput=flag.onchange=filter;
+filter();
+</script></html>
