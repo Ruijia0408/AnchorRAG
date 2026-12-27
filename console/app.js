@@ -1224,6 +1224,9 @@ async function extras() {
   ];
   mainTarget().insertAdjacentHTML('beforeend', `<div class="grid gap"><section class="panel"><div class="between"><h2>模型与设备</h2>${btn('welcome', '安装向导')}${btn('modelWizard', '模型管理与下载', 'download', 'light')}</div>
   <p class="sub gap">CPU ${x.cpu}%　内存 ${x.ram}%　磁盘可用 ${bytes(x.free)}</p>
+  <p class="sub">当前 CPU 温度 · ${x.cpu_sensor?.value == null ? '未检测到可用传感器' : Number(x.cpu_sensor.value) + '°C · ' + esc(x.cpu_sensor.name)}</p>
+  ${x.alignment_status?.provider ? `<p class="sub">最近逐词对齐（${esc(x.alignment_status.time)}） · ${esc(x.alignment_status.provider)} · ${esc(x.alignment_status.reason)} · ${Number(x.alignment_status.elapsed)} 秒 · ${Number(x.alignment_status.words)} 词</p>` : ''}
+  ${x.asr_status?.provider ? `<p class="sub">最近一次语音识别（${esc(x.asr_status.time)}） · ${esc(x.asr_status.provider.toUpperCase())} · ${Number(x.asr_status.threads)} 线程 · ${esc(x.asr_status.reason)}<br>音频 ${Number(x.asr_status.duration)} 秒，推理 ${Number(x.asr_status.seconds)} 秒 · CPU 温度${x.asr_status.temperature == null ? '不可用' : Number(x.asr_status.temperature) + '°C'}</p>` : '<p class="sub">语音识别将在首次转写时按本机资源选择设备。</p>'}
   <p class="sub">${esc(x.gpu?.name || '未检测到独立显卡')}　${x.gpu ? `${x.gpu.used} / ${x.gpu.total} MB` : ''}</p>
   <div class="hwBanner gap"><div class="between"><b>本机推荐：${esc(recLabel)}</b><span class="tag">${esc(p.tier || 'L0')}</span></div><small class="sub">${esc(p.reason || '')}</small></div>
   <label for="model">视觉模型选择（支持自动匹配或手动指定）</label><div class="line"><select id="model">${opts(modelOpts, x.model_pref || 'auto')}</select>${btn('model', '应用', '', 'green')}</div>
@@ -1661,6 +1664,14 @@ async function openModelWizard(isFirstRun = false) {
     <div class="modelList gap">${rows}</div>
     <p class="sub gap">勾选已有模型会校验并替换不匹配的文件，自定义模型请先备份。取消镜像勾选可仅用官方源。暂停后再次勾选即可续传。</p>`, footHtml);
 
+  const gpuPick = document.querySelector('.dlPick[value="asr_gpu"]');
+  const cpuPick = document.querySelector('.dlPick[value="asr"]');
+  const gpuInfo = data.items.find(it => it.id === 'asr_gpu');
+  if (gpuPick && cpuPick && gpuInfo?.recommended && !gpuInfo.installed) {
+    const hasAsr = data.items.some(it => it.id === 'asr' && it.installed);
+    if (!['cancelled','error','running'].includes(dl.stage)) gpuPick.checked = hasAsr || cpuPick.checked;
+    cpuPick.addEventListener('change', () => { gpuPick.checked = cpuPick.checked; });
+  }
   const renderDl = st => {
     D.download = st;
     window.syncDlBar?.();

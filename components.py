@@ -33,6 +33,10 @@ def valid(path, spec, verify=False):
 
 
 def installed(key, verify=False):
+    if key == 'asr_gpu':
+        from asr_vulkan import EXE
+        if not EXE.is_file():
+            return False
     if key in TOOLS:
         return all((ENGINE / n).is_file() and (ENGINE / n).stat().st_size > 0 for n in TOOLS[key])
     return all(valid(MODELS / f[0], f, verify) for f in FILES[key])
@@ -124,3 +128,6 @@ def prepare(key, mirror, cancel, report):
         if key in TOOLS:
             install_tool(key, dest)
         report(spec, spec[1], 0)
+    if key == 'asr_gpu':
+        import asr_vulkan
+        asr_vulkan.install()

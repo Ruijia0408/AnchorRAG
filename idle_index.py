@@ -72,7 +72,26 @@ def gpu() -> tuple[int, int]:
         values = [[int(n.strip()) for n in line.split(b',')] for line in out.splitlines() if line.strip()]
         return max(v[0] for v in values), min(v[1] for v in values)
     except Exception:
-        return 101, 0
+        try:
+            from asr_vulkan import windows_load
+            return windows_load()
+        except Exception:
+            return 101, 0
+
+
+def idle_resources(busy, free, minimum):
+    """When no supported discrete adapter exists, protect system RAM instead."""
+    if busy <= 100 and free >= minimum:
+        return busy, free
+    try:
+        from align_dml import adapters
+        cards = adapters()
+        if cards and max(row[2] for row in cards) < 3500 * 2**20:
+            available = psutil.virtual_memory().available // 2**20
+            return (busy if busy <= 100 else 0), available
+    except (ImportError, OSError, ValueError, AttributeError):
+        pass
+    return busy, free
 
 
 def decision(cfg: dict, power: bool, seconds: int, cpu: float, g: int, free: int) -> str:
@@ -89,8 +108,37 @@ def decision(cfg: dict, power: bool, seconds: int, cpu: float, g: int, free: int
     return ''
 
 
+def worker_times():
+    times = {}
+    try:
+        root = psutil.Process()
+        for proc in [root, *root.children(recursive=True)]:
+            try:
+                t = proc.cpu_times()
+                times[proc.pid] = t.user + t.system
+            except psutil.Error:
+                continue
+    except psutil.Error:
+        pass
+    return times
+
+
+def external_load(cpu, busy, before, after, elapsed, threshold):
+    # Subtract only processes present across the sample. Never discount VRAM.
+    used = sum(max(0, after[p] - before[p]) for p in before.keys() & after.keys())
+    cpu = max(0, cpu - 100 * used / max(elapsed, .001) / (psutil.cpu_count() or 1))
+    if threshold <= busy <= 100 and after:
+        try:
+            from asr_vulkan import windows_load
+            busy, _ = windows_load({f'pid_{p}' for p in after})
+        except Exception:
+            pass  # Retain whole-machine load if attribution is unavailable.
+    return cpu, busy
+
+
 class Guard:
     def __init__(self):
+        self.running = False
         self.vision = False
         self.cfg = config()
         self.next = 0.0
@@ -110,10 +158,10 @@ class Guard:
             raise InterruptedError('等待电脑空闲')
 
     def between_pages(self) -> None:
-        for _ in range(6):
-            self.checkpoint()
-            time.sleep(0.2)
-        self.next = 0.0
+        self.checkpoint()
+        # Reuse the four-second load sample across short frames.
+        time.sleep(0.2)
+        self.checkpoint()
 
     def reason(self) -> str:
         if CANCEL.exists():
@@ -125,8 +173,15 @@ class Guard:
             return decision(self.cfg, power, seconds, 0, 0, 0)
         now = time.monotonic()
         if now >= self.next:
+            before = worker_times() if self.running else {}
+            start = time.monotonic()
             self.c = psutil.cpu_percent(0.3)
-            self.g, self.free = gpu()
+            elapsed = time.monotonic() - start
+            after = worker_times() if self.running else {}
+            self.g, self.free = idle_resources(*gpu(), self.cfg['minimum_free_mb'])
+            if self.running:
+                self.c, self.g = external_load(self.c, self.g, before, after, elapsed,
+                                                self.cfg['gpu_percent'])
             self.next = now + 4
         return decision(self.cfg, ac(), idle(), self.c, self.g, self.free)
 
@@ -206,6 +261,7 @@ def single() -> int:
     before = fingerprint()
     with open_db(DB_PATH, timeout=20.0) as db:
         try:
+            g.running = True
             warnings = rag.sync(db, gate=g, vision=True, retry=False)
             g(ROOT, 0, 0, 0)
             checked = quality(db, g)
@@ -281,7 +337,15 @@ def watch() -> int:
                 sig = fingerprint()
                 comp = get('complete.json')
                 if comp.get('schema') == 8 and sig == comp.get('fingerprint') and DB_PATH.exists():
-                    status('索引已同步')
+                    try:
+                        import auto_tune
+                        auto_tune.idle_step(g.checkpoint, _py(), status)
+                    except InterruptedError:
+                        status('等待电脑空闲')
+                    except Exception as exc:
+                        status('索引已同步', calibration=type(exc).__name__)
+                    else:
+                        status('索引已同步')
                     delay = max(45, delay)
                 elif sig != prev:
                     prev = sig

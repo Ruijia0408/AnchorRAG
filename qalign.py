@@ -112,7 +112,19 @@ def inputs(raw: bytes, text: str):
     }
 
 
-def session():
+def alignment_threads(device):
+    import asr_policy as policy
+    base = policy.cpu_threads()
+    if device is not None or base < 4:
+        return base
+    try:
+        cores = min(policy.physical_cores(), len(policy.psutil.Process().cpu_affinity()))
+    except (AttributeError, OSError, policy.psutil.Error):
+        return base
+    return max(base, min(8, cores // 2))
+
+
+def session(device=None, *, probe_threads=None):
     import onnxruntime as ort
 
     for p, sig in ((GRAPH, _GRAPH_SHA), (DATA, _DATA_SHA)):
@@ -120,9 +132,21 @@ def session():
             if hashlib.file_digest(f, 'sha256').hexdigest() != sig:
                 raise ValueError('对齐权重未通过验证')
     opt = ort.SessionOptions()
-    opt.intra_op_num_threads = 5
+    opt.log_severity_level = 3
+    count = alignment_threads(device)
+    if probe_threads is not None:
+        count = min(count, probe_threads)
+    elif device is None:
+        from auto_tune import threads
+        count = threads('align', count)
+    opt.intra_op_num_threads = count
+    opt.add_session_config_entry('session.intra_op.allow_spinning', '0')
     opt.inter_op_num_threads = 1
-    return ort.InferenceSession(str(GRAPH), opt, providers=['CPUExecutionProvider'])
+    providers = ['CPUExecutionProvider']
+    if device is not None:
+        opt.enable_mem_pattern = False
+        providers.insert(0, ('DmlExecutionProvider', {'device_id': device}))
+    return ort.InferenceSession(str(GRAPH), opt, providers=providers)
 
 
 def decode(words, times, length: int, offset: int) -> list[list[int]]:
@@ -140,11 +164,22 @@ def decode(words, times, length: int, offset: int) -> list[list[int]]:
 
 
 def align(model, raw: bytes, text: str, offset: int) -> list[list[int]]:
-    if not 16000 <= len(raw) <= 1600000 or not text.strip() or len(text) > 420:
+    if not 16000 <= len(raw) <= 1600000 or not text.strip() or len(text) > 2048:
         return []
     words, feed = inputs(raw, text)
-    if not words:
+    if not words or feed["input_ids"].shape[1] > 1536:
         return []
     output = model.run(['logits'], feed)[0]
     ts = output[0][feed['input_ids'][0] == 151705].argmax(axis=1) * 80
-    return decode(words, ts, len(raw) // 64, offset)
+    length = len(raw) // 64
+    result = decode(words, ts, length, offset)
+    # A clipped onset can confuse repeated words. Retry once with five
+    # silent frames, then validate against the original, unpadded clock.
+    if result or len(raw) > 24600 * 64 or not np.any(np.diff(ts[:12]) < -400):
+        return result
+    _, feed = inputs(bytes(400 * 64) + raw, text)
+    if feed["input_ids"].shape[1] > 1536:
+        return []
+    output = model.run(['logits'], feed)[0]
+    ts = output[0][feed['input_ids'][0] == 151705].argmax(axis=1) * 80 - 400
+    return decode(words, ts, length, offset)

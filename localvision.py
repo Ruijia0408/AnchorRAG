@@ -57,6 +57,45 @@ def available() -> bool:
     return (big / 'Qwen3.5-9B-Q4_K_M.gguf').is_file() and (big / 'mmproj-F16.gguf').is_file()
 
 
+def vision_device():
+    """Use the actual llama Vulkan enumeration, not the nvidia-smi adapter order."""
+    import re
+    try:
+        output = subprocess.check_output(
+            [str(root / 'engine/llama-server.exe'), '--list-devices'], cwd=root,
+            timeout=5, creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.STDOUT,
+        ).decode('utf8', 'replace')
+    except (OSError, subprocess.SubprocessError):
+        return None
+    cards = []
+    for line in output.splitlines():
+        match = re.search(r'(Vulkan\d+):\s*(.+?)\s+\((\d+) MiB,\s*(\d+) MiB free\)', line)
+        if not match:
+            continue
+        device, name, total, free = match.groups()
+        if re.search(r'\b(?:integrated|UHD|Iris|APU|Radeon\(TM\) Graphics|Radeon\(TM\) \d+M|Radeon \d+M)\b', name, re.I):
+            continue
+        cards.append((device, name, int(total), int(free)))
+    return max(cards, key=lambda x: x[3], default=None)
+
+
+def placement(model, card, cpu=False):
+    """Reserve display memory and stage partial offload before falling back to RAM."""
+    if not cpu and card:
+        name, _, total, free = card
+        free = min(total, free)
+        if model == '9B':
+            if free >= 8400:
+                return name, '99'
+            if free >= 6000:
+                return name, '23'
+        elif free >= 5400:
+            return name, '99'
+        elif free >= 4000:
+            return name, '15'
+    return 'none', '0'
+
+
 def detect_gpu(force: bool = False) -> tuple[str, int, int]:
     now = time.monotonic()
     with _HW_LOCK:
@@ -76,6 +115,10 @@ def detect_gpu(force: bool = False) -> tuple[str, int, int]:
             result = (parts[0].strip(), int(parts[1]), int(parts[2]))
     except Exception:
         pass
+    if not result[1] and has_engine():
+        card = vision_device()
+        if card:
+            result = card[1:]
     with _HW_LOCK:
         _HW_CACHE['ts'] = time.monotonic()
         _HW_CACHE['gpu'] = result
@@ -151,6 +194,8 @@ def qa_model() -> str:
 
 class Batch:
     def __init__(self, model: str | None = None, cpu: bool = False):
+        from asr_policy import GpuSlot
+        self.slot = GpuSlot()
         self.cpu = cpu
         self.model = model or default_model()
         self.procs: list[subprocess.Popen] = []
@@ -177,6 +222,7 @@ class Batch:
             if proc.stdin:
                 proc.stdin.close()
         self.procs.clear()
+        self.slot.release()
         self.port = None
         self.llm = None
 
@@ -216,17 +262,21 @@ class Batch:
         is_9b = self.model == '9B'
         folder = big if is_9b else _resolve_4b_dir()
         gguf = 'Qwen3.5-9B-Q4_K_M.gguf' if is_9b else 'Qwen3.5-4B-Q5_K_M.gguf'
-        # Allow partial GPU offload when a laptop shares VRAM with other apps.
-        layers = '99'
-        if is_9b and not self.cpu:
-            _, total, free = detect_gpu(force=True)
-            if total and 5400 <= free < 7150:
-                layers = '23'
-        device_args = (
-            ['--device', 'none', '-ngl', '0', '--no-mmproj-offload', '-t', '6']
-            if self.cpu
-            else ['--device', 'Vulkan0', '-ngl', layers]
-        )
+        from asr_policy import cpu_threads
+        card = None if self.cpu else vision_device()
+        device, layers = placement(self.model, card, self.cpu)
+        if device != 'none' and not self.slot.acquire():
+            import psutil
+            # A busy GPU must not trigger a second, RAM-heavy model on a small PC.
+            required = sum((folder / name).stat().st_size for name in (gguf, 'mmproj-F16.gguf'))
+            if psutil.virtual_memory().available < required + 1024**3:
+                self.device = 'none'
+                raise RuntimeError('GPU 暂不可用且内存不足，请稍后重试')
+            device, layers = 'none', '0'
+        self.device = device
+        device_args = ['--device', device, '-ngl', layers, '-t', str(cpu_threads())]
+        if device == 'none':
+            device_args.append('--no-mmproj-offload')
         args = [
             root / 'engine/llama-server.exe',
             '--host', '127.0.0.1',
@@ -261,7 +311,20 @@ class Batch:
         if self.model == 'off' or 'qwen' in self.failed:
             return None
         try:
-            self._ensure_server(detail, guard)
+            try:
+                self._ensure_server(detail, guard)
+            except InterruptedError:
+                raise
+            except RuntimeError:
+                if self.cpu or getattr(self, 'device', 'none') == 'none':
+                    raise
+                # Release a failed GPU server before retrying the same model once on CPU.
+                self.reset_server()
+                if guard:
+                    guard()
+                self.cpu = True
+                self.errors.append('Vulkan 启动失败，改用 CPU')
+                self._ensure_server(detail, guard)
             if isinstance(detail, dict):
                 prompt = detail['prompt']
                 max_tokens = detail.get('limit', 400)
@@ -319,6 +382,8 @@ class Batch:
         except InterruptedError:
             raise
         except Exception as exc:
+            if not isinstance(exc, ValueError):
+                self.reset_server()
             self.failed.add('qwen')
             self.errors.append(f'Qwen: {exc}')
             return None

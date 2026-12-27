@@ -112,10 +112,10 @@ def timeline(p: Path, info: dict, duration: int):
     return [], '无可用字幕', warnings
 
 
-def windows(start: int, end: int):
+def windows(start: int, end: int, span=24000):
     while start < end:
-        stop = min(end, start + 22000)
-        if end - stop < 1700:
+        stop = min(end, start + span)
+        if end - stop < (950 if span == 24000 else 1700):
             stop = end
         yield start, stop
         if stop >= end:
@@ -123,53 +123,152 @@ def windows(start: int, end: int):
         start = stop - 900
 
 
-def gaps(rows, duration: int):
+def gaps(rows, duration: int, span=24000):
     cursor = 0
     for a, b, _ in rows:
         if a - cursor >= 350:
-            yield from windows(cursor, a)
+            yield from windows(cursor, a, span)
         cursor = max(cursor, b)
     if duration - cursor >= 350 or not rows:
-        yield from windows(cursor, duration)
+        yield from windows(cursor, duration, span)
+
+
+def resume_windows(rows, duration, done):
+    # Keep the original grid for partially completed legacy jobs. Completed jobs
+    # return earlier and never require a new cache key or duplicate entries.
+    todo = list(gaps(rows, duration))
+    if done and not done.issubset(todo):
+        legacy = list(gaps(rows, duration, 22000))
+        if not done.issubset(legacy):
+            raise ValueError('已有片段与分段范围不一致，已保留原记录')
+        return legacy
+    return todo
 
 
 def pcm(p: Path, idx: int, a: int, b: int) -> bytes:
+    # Seeking exactly at a video boundary can skip up to a GOP of audio.
+    # Decode a short preroll, restore the PTS origin, then cut on the output clock.
+    seek = max(0, a - 2000)
     return run([
-        '-ss', str(a / 1000), '-format_whitelist', media.FORMATS,
-        '-i', str(p), '-map', f'0:{idx}', '-t', str((b - a) / 1000),
-        '-vn', '-ar', '16000', '-ac', '1', '-f', 'f32le', 'pipe:1',
+        '-ss', str(seek / 1000), '-format_whitelist', media.FORMATS,
+        '-i', str(p), '-map', f'0:{idx}', '-ss', str((a - seek) / 1000),
+        '-t', str((b - a) / 1000), '-vn', '-af', 'aresample=16000:async=1:first_pts=0',
+        '-ar', '16000', '-ac', '1', '-f', 'f32le', 'pipe:1',
     ])
 
 
+def compatible(candidate, baseline):
+    if len(candidate) != 4 or candidate[2:] != baseline[2:]:
+        return False
+    # Normalize spacing and terminal sentence punctuation only, retaining numbers and signs.
+    def canonical(t):
+        return ' '.join(t.split()).rstrip('。.!！?？')
+    return canonical(candidate[1]) == canonical(baseline[1])
+
+
+class AudioWindow:
+    """Per-batch PCM reuse for alignment, bounded even on multi-hour courses."""
+    def __init__(self, limit=24 * 1024**2):
+        from collections import OrderedDict
+        self.chunks = OrderedDict()
+        self.limit = limit
+        self.size = 0
+
+    def remember(self, key, buf):
+        if len(buf) > self.limit or not buf:
+            return
+        self.take(key)
+        while self.size + len(buf) > self.limit:
+            self.size -= len(self.chunks.popitem(last=False)[1])
+        self.chunks[key] = buf
+        self.size += len(buf)
+
+    def take(self, key):
+        buf = self.chunks.pop(key, None)
+        if buf is not None:
+            self.size -= len(buf)
+        return buf
+
+
+def audio_chunks(p, track, todo, done, worker, gate, check):
+    """Overlap at most one future FFmpeg decode with GPU work. SQLite stays on the caller."""
+    from concurrent.futures import ThreadPoolExecutor
+    pending = [(i, a, b) for i, (a, b) in enumerate(todo, 1) if (a, b) not in done]
+    future = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for pos, (i, a, b) in enumerate(pending):
+            if gate:
+                gate(p, i, len(todo), i)
+            check()
+            buf = future.result() if future is not None else pcm(p, track, a, b)
+            future = None
+            if pos + 1 < len(pending) and worker.provider in ('cuda', 'vulkan'):
+                _, left, right = pending[pos + 1]
+                future = pool.submit(pcm, p, track, left, right)
+            yield a, b, buf
+
+
 class Worker:
-    proc = None
+    def __init__(self):
+        import asr_policy as policy
+        self.proc = None
+        legacy = DATA / 'V1/asr/Scripts/python.exe'
+        self.py = os.environ.get('LOCALRAG_ASR_PYTHON') or (str(legacy) if legacy.exists() else sys.executable)
+        self.model = policy.read_json(policy.BACKGROUND / 'asr.json').get('model', '0.6B')
+        self.threads = policy.cpu_threads()
+        self.guard = policy.Guard()
+        self.provider = 'cpu'
+        self.trial = None
+        self.device = None
+        self.baseline_proc = None
+        self.disagreements = 0
+        self.slot = policy.GpuSlot()
+        self.audio_window = AudioWindow()
+        self.next_probe = 0
+        self.reason = '按本机资源分配'
 
-    def close(self) -> None:
-        if self.proc:
-            self.proc.stdin.close()
+    def close(self):
+        self._stop(self.proc)
+        self._stop(self.baseline_proc)
+        self.proc = self.baseline_proc = None
+        self.slot.release()
+
+    @staticmethod
+    def _stop(proc):
+        if proc:
             try:
-                self.proc.wait(3)
+                proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                proc.wait(3)
             except sp.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-            self.proc.stdout.close()
-            self.proc = None
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
 
-    def ask(self, raw: bytes):
+    def _run(self, raw):
+        first = self.proc is None
+        if first and self.provider != 'cpu' and not self.slot.acquire():
+            raise RuntimeError('GPU 暂不可用')
+        if first and self.provider == 'vulkan':
+            import asr_vulkan
+            self.proc = asr_vulkan.start(self.device, self.threads)
         if not self.proc:
-            legacy = DATA / 'V1/asr/Scripts/python.exe'
-            py = os.environ.get('LOCALRAG_ASR_PYTHON') or (str(legacy) if legacy.exists() else sys.executable)
+            env = dict(os.environ, ANCHORRAG_WORKER_PROTOCOL='2',
+                       ANCHORRAG_WORKER_DEVICE=self.provider,
+                       ANCHORRAG_WORKER_THREADS=str(self.threads))
             self.proc = sp.Popen(
-                [py, '-X', 'utf8', str(BASE / 'asr_worker.py')],
-                stdin=sp.PIPE,
-                stdout=sp.PIPE,
-                stderr=sp.DEVNULL,
-                creationflags=sp.CREATE_NO_WINDOW,
-            )
+                [self.py, '-X', 'utf8', str(BASE / 'asr_worker.py')],
+                stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL, env=env,
+                creationflags=sp.CREATE_NO_WINDOW | sp.BELOW_NORMAL_PRIORITY_CLASS)
         proc = self.proc
         timer = threading.Timer(240, proc.kill)
         timer.start()
         try:
+            if self.provider == 'vulkan':
+                import asr_vulkan
+                return asr_vulkan.run(proc, raw, first, self.device['name'])
             proc.stdin.write(struct.pack('<I', len(raw)) + raw)
             proc.stdin.flush()
             result = proc.stdout.readline()
@@ -178,6 +277,125 @@ class Worker:
             return json.loads(result)
         finally:
             timer.cancel()
+
+    def _cpu(self, reason):
+        self._stop(self.proc)
+        self.proc, self.baseline_proc = self.baseline_proc, None
+        self.slot.release()
+        self.provider = 'cpu'
+        self.reason = reason
+        self.trial = False
+
+    def _choose(self, policy):
+        import asr_vulkan
+        try:
+            self.device = asr_vulkan.candidate(self.model)
+        except (OSError, ValueError, KeyError, TypeError, sp.SubprocessError):
+            self.device = None
+        if self.device:
+            opts = policy.read_json(policy.BACKGROUND / 'asr-runtime.json')
+            if isinstance(opts, dict) and opts.get('provider') == 'vulkan':
+                self.provider = 'vulkan'
+                self.trial = False
+                self.reason = self.device['description'] + ' · GPU 优先'
+                # candidate() already checked the selected device and current free memory.
+                import time
+                self.next_probe = time.monotonic() + 20
+            else:
+                self.trial, self.reason = True, '等待 Vulkan 试转'
+        else:
+            self.trial, self.reason = policy.cuda_candidate(self.py, self.model)
+            if not self.trial and asr_vulkan.EXE.exists() and self.reason != '已指定 CPU':
+                self.reason = 'Vulkan 设备、供电、显存或模型不满足条件'
+
+    def _available(self, policy):
+        import asr_vulkan
+        import time
+        if policy.on_battery():
+            return False
+        if self.provider == 'cuda':
+            return policy.gpu_room(self.model, True)
+        if time.monotonic() < self.next_probe:
+            return True
+        self.next_probe = time.monotonic() + 20
+        return any(d['name'] == self.device['name'] and d['memory_free'] >= 1536 * 2**20
+                   for d in asr_vulkan.devices())
+
+    def ask(self, raw):
+        import asr_policy as policy
+        import asr_vulkan
+        self.guard.wait()
+        if self.trial is None:
+            self._choose(policy)
+        if self.provider == 'cpu':
+            count = policy.cpu_threads()
+            if count < self.threads:
+                self.close()
+                self.threads = count
+        baseline = None
+        if self.provider == 'cpu':
+            data = self._run(raw)
+            if self.trial and len(raw) >= 3 * 64000 and data['result'][1] and not data['result'][2]:
+                self.guard.wait()
+                baseline = data
+                self.trial = False
+                if self.device and policy.psutil.virtual_memory().available >= 5 * 2**30:
+                    self.baseline_proc, self.proc = self.proc, None
+                else:
+                    self.close()
+                self.provider = 'vulkan' if self.device else 'cuda'
+        if self.provider != 'cpu':
+            name = self.device['description'] if self.device else 'CUDA'
+            try:
+                if not self._available(policy):
+                    self._cpu('供电变化或显存不足，已释放 GPU')
+                else:
+                    data = self._run(raw)
+                    if baseline and self.device and data['elapsed'] >= baseline['elapsed'] * .9:
+                        # Vulkan driver shader compilation may dominate the first request.
+                        if compatible(data['result'], baseline['result']):
+                            self.guard.wait()
+                            data = self._run(raw)
+                    if self.provider == 'cuda' and not data['cuda']:
+                        self._cpu('CUDA 未加载')
+                    elif baseline:
+                        self.next_probe = 0
+                        if not self._available(policy):
+                            self._cpu('试转后显存不足')
+                        elif not compatible(data['result'], baseline['result']):
+                            self.disagreements += 1
+                            self._cpu('GPU 试转文本有差异，保留 CPU 结果')
+                            if self.device and self.disagreements < 3:
+                                self.trial = None
+                        elif data['elapsed'] >= baseline['elapsed'] * .9:
+                            self._cpu('GPU 试转提速不足 10%')
+                        else:
+                            self._stop(self.baseline_proc)
+                            self.baseline_proc = None
+                            self.reason = f"{name} · 试转 {baseline['elapsed']/max(.001, data['elapsed']):.1f} 倍速"
+            except asr_vulkan.ReviewNeeded:
+                if baseline is not None:
+                    self._cpu('GPU 试转输出异常，保留 CPU 结果')
+                else:
+                    # The protocol delivered a terminal event. Keep the healthy GPU for the next segment.
+                    cpu = Worker()
+                    try:
+                        data = cpu._run(raw)
+                        policy.report('cpu', cpu.threads, '当前片段由 CPU 复核，下段继续 GPU',
+                                      self.guard.temp, data['elapsed'], len(raw) / 64000)
+                        return data['result']
+                    finally:
+                        cpu.close()
+            except InterruptedError:
+                raise
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, sp.SubprocessError):
+                self._cpu('GPU 运行失败或结果异常，已回退')
+            if self.provider == 'cpu':
+                data = baseline or self._run(raw)
+        reason = self.reason + (' · Windows 节能调度' if data.get('eco') else '')
+        policy.report(self.provider, self.threads, reason, self.guard.temp,
+                      data['elapsed'], len(raw) / 64000)
+        return data['result']
 
 
 def save(c, job: str, a: int, b: int, src: str, raw: str, txt: str, flag: str = '', attempts=()) -> None:
@@ -250,25 +468,25 @@ def process(c, worker: Worker, item, gate) -> str:
         save(c, job, a, b, f'sub:{i}', t, clean(t))
     set_state('running', '尚未处理完整')
 
-    todo = list(gaps(rows, duration)) if audio else []
     done = {(a, b) for a, b in c.execute("select a,b from speech_part where job=? and src='asr'", (job,))}
+    todo = resume_windows(rows, duration, done) if audio else []
     total_todo = len(todo)
-    for i, (a, b) in enumerate(todo, 1):
-        if (a, b) in done:
-            continue
-        if gate:
-            gate(p, i, total_todo, i)
-        check()
-        data = pcm(p, audio[0]['index'], a, b)
-        (raw, text, flag, tries), (start, end, mode) = audio_local.transcribe(worker, data)
-        if mode == 'fallback' and '语音检测不可用，保留完整音频转写' not in warnings:
-            warnings.append('语音检测不可用，保留完整音频转写')
-        if len(data) / 64 < b - a - 500:
-            flag = f'音轨短于时间区间 {flag}'
-        check()
-        save(c, job, a, b, 'asr', raw, clean(text), flag, tries)
-        c.execute('insert or replace into vad_span values(?,?,?,?,?,?)', (job, a, b, a + start // 16, min(b, a + end // 16), mode))
-        c.commit()
+    track = audio[0]['index'] if audio else None
+    chunks = audio_chunks(p, track, todo, done, worker, gate, check)
+    from contextlib import closing
+    with closing(chunks):
+        for a, b, data in chunks:
+            (raw, text, flag, tries), (start, end, mode) = audio_local.transcribe(worker, data)
+            if mode == 'fallback' and '语音检测不可用，保留完整音频转写' not in warnings:
+                warnings.append('语音检测不可用，保留完整音频转写')
+            if len(data) / 64 < b - a - 500:
+                flag = f'音轨短于时间区间 {flag}'
+            check()
+            save(c, job, a, b, 'asr', raw, clean(text), flag, tries)
+            c.execute('insert or replace into vad_span values(?,?,?,?,?,?)', (job, a, b, a + start // 16, min(b, a + end // 16), mode))
+            c.commit()
+            if text.strip() and not flag and len(data) >= 16000:
+                worker.audio_window.remember((job, track, a, b), data)
     if gate and todo:
         gate(p, total_todo, total_todo, total_todo)
 
@@ -285,6 +503,11 @@ def process(c, worker: Worker, item, gate) -> str:
 
 
 def batch(c, gate=None) -> list[str]:
+    warnings, window = transcribe_batch(c, gate)
+    return warnings + align_batch(c, gate, window)
+
+
+def transcribe_batch(c, gate=None):
     schema(c)
     worker = Worker()
     warnings: list[str] = []
@@ -323,10 +546,16 @@ def batch(c, gate=None) -> list[str]:
             else:
                 gate.phase = old_phase
 
+    return warnings, worker.audio_window
+
+
+def align_batch(c, gate, window):
+    warnings = []
+    old_phase = getattr(gate, 'phase', None)
     try:
         if gate and hasattr(gate, '__dict__'):
             gate.phase = '校准语音时间'
-        warnings += audio_local.backfill(c, gate)
+        warnings += audio_local.backfill(c, gate, window)
     except InterruptedError:
         raise
     except Exception as exc:

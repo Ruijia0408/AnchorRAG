@@ -30,12 +30,15 @@ def natural(value) -> list:
     return [int(part) if part.isdigit() else part.lower() for part in _RE_DIGITS.split(str(value))]
 
 
-def files() -> list[Path]:
+def files(folder: Path | None = None) -> list[Path]:
     if not docs.is_dir():
         return []
     docs_resolved = docs.resolve()
     found = []
-    for p in docs.rglob('*'):
+    # Only traverse the requested course. Preserve paths relative to the library.
+    root = docs if folder is None else docs / folder.resolve().relative_to(docs_resolved)
+    entries = (root,) if root != docs and root.is_file() else root.rglob('*')
+    for p in entries:
         if p.name.startswith('~$') or p.suffix.lower() not in allowed or not p.is_file():
             continue
         rel = p.relative_to(docs)
@@ -54,10 +57,10 @@ def digest(path: Path) -> str:
 
 def key(path: Path) -> str:
     st = path.stat()
-    return cached_key(path, st.st_mtime_ns, st.st_size)
+    return cached_key(path, st.st_mtime_ns, st.st_size, st.st_dev, st.st_ino)
 
 
-@functools.lru_cache(2048)
+@functools.lru_cache(32768)
 def cached_key(path: Path, *stamp) -> str:
     return digest(path)
 

@@ -1,5 +1,13 @@
 # Destination, bytes, SHA-256 and pinned download URL.
 FILES = {
+    "asr_gpu": [
+        ["ASR-Vulkan/speech-0.20.1.zip", 21354414,
+         "a90f76ba7594bdb220557a745602df0082bc1742bcba5fee61fd108233b4ffc9",
+         "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.1/speech-0.20.1-windows-x64-vulkan.zip"],
+        ["ASR-Vulkan/Qwen3-ASR-0.6B-Q8_0.gguf", 841502336,
+         "416e10c15b4a3d9002bd337d18fc450233fdf68502b6e10d1379d2789838afd0",
+         "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/e6744a19008a6296a361d58868077101e85d210b/Qwen3-ASR-0.6B-Q8_0.gguf"],
+    ],
     "bge": [
         [
             "bge.onnx",

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+from contextlib import nullcontext
 import io
 import json
 import os
@@ -63,12 +64,14 @@ def _blocks(name: str, h: str) -> list[str]:
     else:
         body = text(p)
     blocks = []
-    while len(body) > 3500:
-        pos = max(body.rfind('\n', 1800, 3500), body.rfind('。', 1800, 3500))
-        pos = pos + 1 if pos >= 0 else 3500
-        blocks.append(body[:pos])
-        body = body[pos:]
-    blocks.append(body)
+    offset = 0
+    while len(body) - offset > 3500:
+        end = offset + 3500
+        pos = max(body.rfind('\n', offset + 1800, end), body.rfind('。', offset + 1800, end))
+        pos = pos + 1 if pos >= 0 else end
+        blocks.append(body[offset:pos])
+        offset = pos
+    blocks.append(body[offset:])
     return blocks
 
 
@@ -340,11 +343,23 @@ def _perceptual_hash(png_bytes: bytes) -> str:
     return np.packbits(freq > np.median(freq)).tobytes().hex()
 
 
-def extract(path: Path, page_no: int) -> dict:
+def index_document(path: Path):
+    """One PDF handle per index pass, including converted presentations."""
+    if visual(path) and path.suffix.lower() not in images:
+        return fitz.open(pdf(as_visual(path)))
+    return nullcontext(None)
+
+
+def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
     import structure
 
     file_hash = key(path)
-    saved = structure.lookup(path, file_hash, page_no)
+    if index_db is None:
+        saved = structure.lookup(path, file_hash, page_no)
+    else:
+        row = index_db.execute('select uid from source_page where path=? and h=? and page=?',
+                               (str(path), file_hash, page_no)).fetchone()
+        saved = structure.evidence(index_db, row[0]) if row else None
     if saved:
         return saved
     meta = store / f'{file_hash}-{path.suffix.lower()}-{page_no}.r3'
@@ -370,7 +385,7 @@ def extract(path: Path, page_no: int) -> dict:
         mixed = True
         bad = bool(_PUA_RE.search(native))
     else:
-        with fitz.open(pdf(as_visual(path))) as doc:
+        with (nullcontext(document) if document is not None else fitz.open(pdf(as_visual(path)))) as doc:
             page = doc[page_no - 1]
             native = page.get_text(sort=True)
             draw = _has_diagram(page) or bool(page.first_annot)

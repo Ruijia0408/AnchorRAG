@@ -1,5 +1,6 @@
 """Desktop file import. Move only for native selection or an explicit Windows cut."""
 from pathlib import Path
+from contextlib import ExitStack
 import json
 import os
 import secrets
@@ -56,7 +57,7 @@ def stamp(p):
     return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns
 
 
-def transfer(src, dest, move):
+def transfer(src, dest, move, *, connection=None):
     import catalog
     import source
     from dbcore import DOCS
@@ -85,7 +86,8 @@ def transfer(src, dest, move):
     finally:
         tmp.unlink(missing_ok=True)
     if dest.relative_to(DOCS).parts[0] != catalog.INBOX:
-        with catalog.connection() as c:
+        # A shared connection still commits each file before any source removal.
+        with (connection() if connection else catalog.connection()) as c:
             name = catalog.rel(dest)
             catalog.record(c, name, name, digest, '手动指定', '本地导入', 'done')
             if media is not None:
@@ -112,6 +114,14 @@ def import_paths(paths, target, move, *, paste=False):
         raise ValueError('目标目录不存在')
     errors = []
     count = 0
+    shared = None
+
+    def connection():
+        nonlocal shared
+        if shared is None:
+            shared = stack.enter_context(catalog.connection())
+        return shared
+
     def visit(src, dst):
         nonlocal count
         try:
@@ -136,23 +146,24 @@ def import_paths(paths, target, move, *, paste=False):
                 return
             if not src.is_file():
                 raise ValueError('找不到文件')
-            transfer(src, dst, move)
+            transfer(src, dst, move, connection=connection)
             count += 1
         except Exception as exc:
             errors.append(f'{src.name}　{str(exc)[:180]}')
-    for p in paths:
-        try:
-            if not p.is_absolute() or p == p.parent or p.is_symlink() or p.is_junction():
-                raise ValueError('请选择普通文件或文件夹')
-            src = p.resolve(strict=True)
-            if src.is_relative_to(DOCS) and (paste or not move) and target != catalog.INBOX:
-                # Reuse the library operation so annotations and subtitles follow.
-                documents.manage(dict(op='move' if move else 'copy', paths=[catalog.rel(src)], target=target), None)
-                count += 1
-            else:
-                visit(src, base / src.name)
-        except Exception as exc:
-            errors.append(f'{p.name}　{str(exc)[:180]}')
+    with ExitStack() as stack:
+        for p in paths:
+            try:
+                if not p.is_absolute() or p == p.parent or p.is_symlink() or p.is_junction():
+                    raise ValueError('请选择普通文件或文件夹')
+                src = p.resolve(strict=True)
+                if src.is_relative_to(DOCS) and (paste or not move) and target != catalog.INBOX:
+                    # Reuse the library operation so annotations and subtitles follow.
+                    documents.manage(dict(op='move' if move else 'copy', paths=[catalog.rel(src)], target=target), None)
+                    count += 1
+                else:
+                    visit(src, base / src.name)
+            except Exception as exc:
+                errors.append(f'{p.name}　{str(exc)[:180]}')
     return {'count': count, 'errors': errors}
 
 

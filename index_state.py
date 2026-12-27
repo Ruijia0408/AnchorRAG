@@ -23,11 +23,13 @@ def generation(conn):
     return None
 
 
-def changed(conn, sources, key):
+def changed(conn, sources, key, in_scope=None):
     if not table_exists(conn, 'stamp') or not table_exists(conn, 'source_page'):
         return True
     indexed = dict(conn.execute('''select path,h from stamp s where exists
         (select 1 from source_page p where p.path=s.path and p.h=s.h)'''))
+    if in_scope is not None:
+        indexed = {path: h for path, h in indexed.items() if in_scope(path)}
     if len(indexed) != len(sources):
         return True
     try:

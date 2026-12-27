@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.4](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.4) - 2026-12-27
+
+- **自动校准**。接电且索引同步后，利用空闲时间测试向量检索、重排和语音对齐的 CPU 线程数。支持 DirectML 的电脑还会根据启动成本和任务量选择对齐设备。
+- **音视频处理**。支持 Vulkan 语音识别和独立的 DirectML 时间对齐组件。预读下一段音频或画面，减少等待。视觉、转写与对齐共用 GPU 使用权。
+- **检索与索引**。按查询范围检查资料变化，限制缓存容量，批量写入向量。管理中心显示最近的语音识别与对齐耗时。
+
 ## [1.1.3](https://github.com/Ruijia0408/AnchorRAG/releases/tag/v1.1.3) - 2026-12-26
 
 - **给 AI 写备注**。文件、文件夹和当前目录旁都有「备注」入口，写完就能看到摘要。AI 读取资料时先看到相关备注。文件夹备注会传给下级，同一事项以更具体的备注为准。

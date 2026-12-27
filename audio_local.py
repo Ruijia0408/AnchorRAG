@@ -31,6 +31,7 @@ def detector():
         raise ValueError('VAD 权重不匹配')
     opt = ort.SessionOptions()
     opt.intra_op_num_threads = 1
+    opt.add_session_config_entry('session.intra_op.allow_spinning', '0')
     opt.inter_op_num_threads = 1
     return ort.InferenceSession(str(VAD), opt, providers=['CPUExecutionProvider'])
 
@@ -87,7 +88,9 @@ def transcribe(worker, raw: bytes):
 def signature(text: str) -> str:
     import qalign
 
-    return hashlib.sha256((f'{qalign.VERSION}\0{text}').encode('utf-8')).hexdigest()
+    # Only invalidate legacy length-based skips. Keep old successful word times.
+    version = qalign.VERSION + ('-long1' if len(text) > 420 else '')
+    return hashlib.sha256((f'{version}\0{text}').encode('utf-8')).hexdigest()
 
 
 def saved(c, job: str | None) -> dict:
@@ -141,16 +144,24 @@ def phrases(text: str, a: int, b: int, entry) -> list[tuple[int, int, str]]:
     return [(g[0][2], max(g[0][2] + 1, g[-1][3]), text[g[0][0]:g[-1][1]]) for g in groups]
 
 
-def backfill(c, gate=None) -> list[str]:
-    import catalog
+def backfill(c, gate=None, audio_window=None) -> list[str]:
     import qalign
-    import speech
 
     schema(c)
     if not qalign.ready():
         return []
-    warnings: list[str] = []
-    engine = None
+    from asr_policy import Guard
+    guard = Guard()
+    from contextlib import closing
+    from align_dml import Engine
+    with closing(Engine()) as engine:
+        return _fill(c, gate, audio_window, engine, guard)
+
+
+def _fill(c, gate, audio_window, engine, guard):
+    import catalog
+    import speech
+    warnings = []
     rows = c.execute("""
         select l.job,l.path,l.h,l.side,j.source,i.mtime,i.bytes from speech_link l
         join speech_job j on j.job=l.job join media_info i on i.path=l.path and i.h=l.h
@@ -167,19 +178,23 @@ def backfill(c, gate=None) -> list[str]:
             select s.a,s.b,s.clean,w.sig from speech_part s left join word_time w using(job,a,b)
             where s.job=? and s.src='asr' and s.clean!='' and s.flag='' order by s.a
         """, (job,)).fetchall()
-        total = len(parts)
-        for i, (a, b, text, old) in enumerate(parts, 1):
+        todo = []
+        for a, b, text, old in parts:
             sig = signature(text)
-            if old == sig:
-                continue
+            if old != sig:
+                todo.append((a, b, text, sig))
+        total = len(todo)
+        for i, (a, b, text, sig) in enumerate(todo, 1):
             if gate:
                 gate(p, i, total, i)
-            if engine is None:
-                engine = qalign.session()
-            buf = speech.pcm(p, int(q[1]), a, b)
+            guard.wait()
+            track = int(q[1])
+            buf = audio_window.take((job, track, a, b)) if audio_window is not None else None
+            if buf is None:
+                buf = speech.pcm(p, track, a, b)
             if len(buf) < 16000:
                 continue
-            items = qalign.align(engine, buf, text, a)
+            items = engine.align(buf, text, a, total)
             if not p.is_file() or speech.stamp(p) != (mtime, size, side):
                 raise InterruptedError('媒体已变化')
             if items and items[-1][-1] > b + 10:

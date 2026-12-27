@@ -1,6 +1,7 @@
 """Single-user LocalRAG desktop console. Per-launch key, loopback only."""
 from __future__ import annotations
 
+import atexit
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
@@ -118,6 +119,8 @@ MODEL_CATALOG = [
     },
     dict(id='llama', name='llama.cpp Vulkan', tier='视觉引擎', desc='选择视觉模型时自动补齐'),
     dict(id='asr', name='Qwen3-ASR 0.6B INT8', tier='可选', desc='本地语音转写，自动补齐 VAD 和 FFmpeg'),
+    dict(id='asr_gpu', name='Qwen3-ASR 0.6B Vulkan', tier='可选加速',
+         desc='独立 GPU 引擎与 Q8 模型，自动试转，保留 CPU 回退。需要兼容 Vulkan 的显卡'),
     dict(id='ffmpeg', name='FFmpeg + FFprobe', tier='媒体工具', desc='音视频解码与探测'),
 ]
 for item in MODEL_CATALOG:
@@ -165,9 +168,58 @@ def visual_stats() -> dict:
         return structure.stats(db)
 
 
+_watch = None
+_watch_root = None
+_watch_started = 0.0
+
+
+def _close_watch():
+    global _watch
+    if _watch is not None:
+        import win32file
+        handle, _watch = _watch, None
+        win32file.FindCloseChangeNotification(handle)
+
+
+atexit.register(_close_watch)
+
+
+def _check_docs():
+    """Called under LOCK. Re-arm before scanning so changes during a scan are retained."""
+    global _watch, _watch_root, _watch_started
+    if sys.platform != 'win32':
+        return False
+    try:
+        import win32con
+        import win32event
+        import win32file
+        import pywintypes
+    except ImportError:
+        return False
+    now = time.monotonic()
+    try:
+        if _watch is None or _watch_root != DOC or now - _watch_started >= 120:
+            _close_watch()
+            flags = (win32con.FILE_NOTIFY_CHANGE_FILE_NAME | win32con.FILE_NOTIFY_CHANGE_DIR_NAME |
+                     win32con.FILE_NOTIFY_CHANGE_SIZE | win32con.FILE_NOTIFY_CHANGE_LAST_WRITE)
+            _watch = win32file.FindFirstChangeNotification(str(DOC), True, flags)
+            _watch_root, _watch_started = DOC, now
+        elif win32event.WaitForSingleObject(_watch, 0) == win32event.WAIT_TIMEOUT:
+            return True
+        else:
+            win32file.FindNextChangeNotification(_watch)
+        snapshots.clear()
+        return True
+    except (OSError, pywintypes.error):
+        _close_watch()
+        snapshots.clear()
+        return False
+
+
 def inventory(force: bool = False) -> dict:
     with LOCK:
-        if not force and time.monotonic() - snapshots.get('time', -20) < 8:
+        watching = _check_docs()
+        if not force and 'files' in snapshots and (watching or time.monotonic() - snapshots['time'] < 8):
             return snapshots['files']
         import source
         import usage3
@@ -312,13 +364,15 @@ def dl_snapshot() -> dict:
 
 
 def model_catalog() -> dict:
+    import asr_vulkan
     prof = localvision.hardware_profile()
     rec_v = _rec_vision_id(prof)
     items = [
         {
             'id': it['id'], 'name': it['name'], 'tier': it['tier'], 'size_mb': it['size_mb'],
             'desc': it['desc'], 'installed': _item_installed(it),
-            'recommended': it['id'] in ('bge', 'rank') or it['id'] == rec_v,
+            'recommended': it['id'] in ('bge', 'rank') or it['id'] == rec_v or
+                           (it['id'] == 'asr_gpu' and asr_vulkan.recommended()),
             'required': it['id'] in ('bge', 'rank'),
         }
         for it in MODEL_CATALOG
@@ -346,9 +400,25 @@ def _dl_worker(ids, mirror):
                             percent=min(99.9, round(100*sum(counts.values())/sum(sizes.values()), 1)))
 
     try:
+        if set(ids) & {'asr', 'asr_gpu'}:
+            import asr_runtime
+
+            def runtime_status(name):
+                with DL_LOCK:
+                    dl_state.update(current='语音运行组件 · ' + name, speed=0)
+
+            asr_runtime.prepare(dl_cancel, runtime_status)
         for k in ids:
             components.prepare(k, mirror, dl_cancel, report)
         message = '所选组件已就绪'
+        if 'asr_gpu' in ids:
+            import align_dml
+            try:
+                align_dml.install(dl_cancel, runtime_status)
+            except InterruptedError:
+                raise
+            except Exception:
+                message += '，逐词对齐加速组件未安装，将使用 CPU'
         if all(components.installed(k) for k in ('bge', 'rank')) and set(ids) & {'bge', 'rank'}:
             with DL_LOCK:
                 dl_state.update(current='正在验证示例文档索引与检索', speed=0)
@@ -368,7 +438,9 @@ def start_download(ids, mirror=True):
     clean = list(dict.fromkeys(k for k in (ids or []) if k in _MODEL_BY_ID))
     if not clean:
         raise ValueError('请先选择组件')
-    for dep in (['llama'] if set(clean) & {'qwen4b','qwen9b'} else []) + (['vad','ffmpeg'] if 'asr' in clean else []):
+    if 'asr_gpu' in clean and 'asr' not in clean and not components.installed('asr'):
+        clean.insert(0, 'asr')
+    for dep in (['llama'] if set(clean) & {'qwen4b','qwen9b'} else []) + (['vad','ffmpeg'] if set(clean) & {'asr', 'asr_gpu'} else []):
         if dep not in clean and not components.installed(dep):
             clean.insert(0, dep)
     with DL_LOCK:
@@ -623,7 +695,9 @@ def overview() -> dict:
 
 
 def machine() -> dict:
+    import asr_policy
     specs = [
+        ('asr_gpu', 'Qwen3-ASR Vulkan', '独立 GPU 转写组件'),
         ('asr', 'Qwen3-ASR', '音视频转写 · INT8（可选）'),
         ('bge', 'BGE-M3', '语义向量'),
         ('rank', 'BGE-reranker-v2-m3', '相关性重排'),
@@ -634,7 +708,7 @@ def machine() -> dict:
     for key, name, desc in specs:
         vision = key.startswith('qwen')
         ok = components.installed(key) and (not vision or localvision.has_engine())
-        result.append(dict(name=name, desc=desc, device='GPU' if vision else 'CPU', ok=ok))
+        result.append(dict(name=name, desc=desc, device='GPU' if vision or key == 'asr_gpu' else 'CPU', ok=ok))
     gpu = None
     try:
         smi = Path(os.environ['SystemRoot']) / 'System32/nvidia-smi.exe'
@@ -645,6 +719,17 @@ def machine() -> dict:
         gpu = {'name': raw[0], 'percent': int(raw[1]), 'used': int(raw[2]), 'total': int(raw[3])}
     except Exception:
         pass
+    if not gpu:
+        try:
+            import asr_vulkan
+            if asr_vulkan.EXE.exists():
+                cards = [d for d in asr_vulkan.devices() if d['kind'] == 'gpu']
+                if cards:
+                    card = max(cards, key=lambda d: d['memory_free'])
+                    gpu = dict(name=card['description'], total=card['memory_total'] // 2**20,
+                               used=max(0, card['memory_total'] - card['memory_free']) // 2**20)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            pass
     ram = psutil.virtual_memory()
     disk = psutil.disk_usage(str(DATA))
     return {
@@ -653,6 +738,9 @@ def machine() -> dict:
         'download': dl_snapshot(), 'cpu': psutil.cpu_percent(0.2),
         'ram': ram.percent, 'disk': disk.percent, 'free': disk.free,
         'gpu': gpu, 'monitor': monitor(),
+        'cpu_sensor': asr_policy.sensor(),
+        'alignment_status': read_json(BACKGROUND / 'alignment-status.json'),
+        'asr_status': read_json(BACKGROUND / 'asr-status.json'),
     }
 
 
@@ -779,9 +867,14 @@ def stamp() -> list[str]:
         str(p.stat().st_mtime_ns) if p.exists() else ''
         for p in (DB_PATH, DATA / 'knowledge.sqlite-wal', DOC / catalog.INBOX, DOC)
     ]
-    if DOC.is_dir():
-        dirs = sorted((str(d.relative_to(DOC)), d.stat().st_mtime_ns) for d in DOC.rglob('*') if d.is_dir() and not d.name.startswith('.'))
-        sig.append(hashlib.md5(repr(dirs).encode()).hexdigest()[:12])
+    with LOCK:
+        watching = _check_docs()
+        if DOC.is_dir():
+            if not watching or 'folders' not in snapshots:
+                dirs = sorted((str(d.relative_to(DOC)), d.stat().st_mtime_ns)
+                              for d in DOC.rglob('*') if d.is_dir() and not d.name.startswith('.'))
+                snapshots['folders'] = hashlib.md5(repr(dirs).encode()).hexdigest()[:12]
+            sig.append(snapshots['folders'])
     return sig
 
 
