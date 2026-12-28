@@ -22,6 +22,42 @@ class MaintenanceTests(unittest.TestCase):
             conn.commit()
         write_json(self.root / 'Background/settings.json', {'cpu_percent': 35})
 
+    def test_private_full_copy_and_drill(self):
+        from scripts import snapshot
+        with tempfile.TemporaryDirectory() as space:
+            base=Path(space).resolve()
+            nested=self.root/'Documents'/'模拟课程'
+            nested.mkdir(parents=True)
+            (nested/'空目录').mkdir()
+            (nested/'原文.txt').write_bytes(b'fixture')
+            with self.assertRaises(ValueError):
+                snapshot.transfer(self.root,nested/'nested',materials=True)
+            snapshot.transfer(self.root,base/'copy',materials=True)
+            with self.assertRaises(ValueError):
+                snapshot.transfer(base/'copy',base/'partial',True)
+            snapshot.transfer(base/'copy',base/'restore',True,materials=True)
+            restored=base/'restore'/'Documents'/'模拟课程'
+            self.assertTrue((restored/'空目录').is_dir())
+            self.assertEqual((restored/'原文.txt').read_bytes(),b'fixture')
+            (base/'copy'/'Documents'/'模拟课程'/'原文.txt').write_bytes(b'corrupt')
+            with self.assertRaises(ValueError):
+                snapshot.transfer(base/'copy',base/'bad',True,materials=True)
+            self.assertFalse((base/'bad').exists())
+
+    def test_retention_does_not_delete_or_mix_types(self):
+        import os
+        from scripts import snapshot
+        for i in range(3):
+            p=self.root/str(i)
+            p.mkdir()
+            (p/'snapshot.json').write_text('{}')
+            os.utime(p/'snapshot.json',(100+i,100+i))
+            if i==2:
+                (p/'materials.json').write_text('{}')
+        result=snapshot.retention(self.root,30)
+        self.assertEqual([r['folder'] for r in result if r['review']],['0'])
+        self.assertEqual(len(list(self.root.glob('*/snapshot.json'))),3)
+
     def test_incomplete_backup_is_never_published(self):
         from scripts import snapshot
         target = self.root / 'output'

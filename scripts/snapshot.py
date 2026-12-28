@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sqlite3
 import tempfile
+import shutil
 import time
 
 PREFERENCES = ('Background/settings.json', 'Background/update-mode.json', 'Background/style_pref.json',
@@ -19,15 +20,74 @@ def digest(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def transfer(source, target, restore=False):
+def _materials(root):
+    """Never follow links or silently skip an inaccessible directory."""
+    folder=root/'Documents'
+    if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+        raise ValueError('需要独立的 Documents 目录')
+    result={}
+    def walk(path):
+        for p in path.iterdir():
+            if p.is_symlink() or p.is_junction() or p.resolve(strict=True)!=p:
+                raise ValueError('原件目录包含链接，已停止')
+            name=p.relative_to(folder).as_posix()
+            if p.is_dir():
+                result[name]=None
+                walk(p)
+            elif p.is_file():
+                result[name]=digest(p)
+            else:
+                raise ValueError('存在不支持的文件类型')
+    walk(folder)
+    return result
+
+
+def _copy_materials(source, stage, inventory):
+    folder=stage/'Documents'
+    folder.mkdir()
+    for name,expected in inventory.items():
+        # Use only names obtained from the directory walk, never paths supplied by a manifest.
+        p=source/'Documents'/name
+        if p.resolve(strict=True)!=p or p.is_junction() or p.is_symlink():
+            raise ValueError('备份期间原件路径变化')
+        dst=folder/name
+        if expected is None:
+            dst.mkdir()
+        else:
+            shutil.copy2(p,dst,follow_symlinks=False)
+    if _materials(stage)!=inventory or _materials(source)!=inventory:
+        raise ValueError('文件变化或校验失败，请在空闲时重试')
+
+
+def transfer(source, target, restore=False, *, materials=False):
     source = source.resolve(strict=True)
     target = target.absolute()
     if target.exists() or target.is_symlink() or target.is_junction():
         raise FileExistsError('备份或恢复目标必须为新目录')
+    manifest=source/'materials.json'
+    if restore and (manifest.exists() or manifest.is_symlink()) and not materials:
+        raise ValueError('完整快照请显式使用 --materials 恢复')
+    if materials:
+        if target.resolve().is_relative_to(source):
+            raise ValueError('完整快照目标必须位于源目录之外')
+        inventory=_materials(source)
+        if restore:
+            if manifest.resolve()!=manifest or not manifest.is_file():
+                raise ValueError('缺少原件清单')
+            info=json.loads(manifest.read_bytes())
+            if (info.get('documents')!=inventory or (source/'snapshot.json').resolve()!=source/'snapshot.json'
+                    or info.get('snapshot')!=digest(source/'snapshot.json')):
+                raise ValueError('原件清单与快照不一致')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix='.snapshot-') as tmp:
         stage = Path(tmp) / 'data'
         result = _transfer(source, stage, restore)
+        if materials:
+            _copy_materials(source,stage,inventory)
+            if not restore:
+                info={'snapshot':digest(stage/'snapshot.json'),'documents':inventory}
+                (stage/'materials.json').write_text(json.dumps(info,ensure_ascii=False),'utf8')
+            result.append('Documents')
         stage.rename(target)
         return result
 
@@ -96,10 +156,38 @@ def _transfer(source, target, restore):
     return list(result)
 
 
+def retention(folder, days):
+    """List old snapshots for manual review. Never delete or follow links."""
+    if days < 1:
+        raise ValueError('保留天数必须为正整数')
+    groups={True:[],False:[]}
+    for item in folder.iterdir():
+        manifest=item/'snapshot.json'
+        if (item.is_symlink() or item.is_junction() or not item.is_dir()
+                or manifest.is_symlink() or not manifest.is_file()):
+            continue
+        groups[(item/'materials.json').is_file()].append((manifest.stat().st_mtime,item.name))
+    result=[]
+    for full,items in groups.items():
+        for index,(stamp,name) in enumerate(sorted(items,reverse=True)):
+            old=time.time()-stamp>=days*86400
+            result.append(dict(folder=name,materials=full,review=bool(index and old)))
+    return result
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
-    parser.add_argument('target', type=Path)
+    parser.add_argument('target', type=Path,nargs='?')
+    parser.add_argument('--retention-days',type=int,help='List age-based review candidates only')
     parser.add_argument('--restore', action='store_true')
+    parser.add_argument('--materials', action='store_true',help='Include original Documents in a separate, private snapshot')
     args = parser.parse_args()
-    print(transfer(args.source, args.target, args.restore))
+    if args.retention_days is not None:
+        if args.target or args.restore or args.materials:
+            parser.error('Retention review takes only a snapshot parent directory')
+        print(json.dumps(retention(args.source,args.retention_days),ensure_ascii=False,indent=2))
+    elif not args.target:
+        parser.error('Provide a new destination directory')
+    else:
+        print(transfer(args.source, args.target, args.restore, materials=args.materials))

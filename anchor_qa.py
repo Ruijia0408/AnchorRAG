@@ -22,6 +22,16 @@ def subqueries(q):
     """Split only explicit independent requests, never generic conjunctions."""
     if re.search(r'[“「《"]', q):
         return []
+    listed = re.fullmatch(
+        r'(?:请)?分别(?:查出|查询|给出|说明|介绍|列出|解释)?([^，。；？]{5,130}?)的'
+        r'(?:公式|关系式|定义|含义|用途|原理|特点|性质)[。？]?', q)
+    if listed and '、' in listed[1]:
+        items = re.split(r'、|以及|与|(?<!求)和',listed[1])
+        items = [x.strip() for x in items]
+        if 3<=len(items)<=4 and len(set(items))==len(items) and all(2<=len(x)<=32 for x in items):
+            return items
+        if len(items)>2:
+            return []
     names = re.fullmatch(
         r'(?:请)?分别(?:查出|查询|给出|说明|介绍|列出|解释)?([^，。；？、与和]{2,32})[与和、]'
         r'([^，。；？、与]{2,32}?)的(?:公式|关系式|定义|含义|用途|原理|特点|性质)(?:[，。？].*)?', q)
@@ -29,12 +39,12 @@ def subqueries(q):
         return list(dict.fromkeys(names.groups())) if names[1]!=names[2] else []
     parts = re.split(r'[?？]\s*(?:(?:另外|还有|其次|再问|同时)[，,：:]?\s*)?|[；;]\s*(?:另外|再问|同时)[，,：:]?', q)
     parts = [x.strip() for x in parts if x.strip()]
-    if len(parts)!=2:
+    if not 2<=len(parts)<=4:
         return []
     parts[0] = re.sub(r'^[^。]{0,24}(?:依据|证据|问题|子问)[。：:]\s*', '', parts[0])
-    if any(len(x)<5 for x in parts) or re.match(r'它|这|那|其|上述|前者|后者|为什么|如果改', parts[1]):
+    if any(len(x)<5 for x in parts) or any(re.match(r'它|这|那|其|上述|前者|后者|为什么|如果改|据此|再用|然后', x) for x in parts[1:]):
         return []
-    return [x+'？' for x in parts] if parts[0]!=parts[1] else []
+    return [x+'？' for x in parts] if len(set(parts))==len(parts) else []
 
 
 def interleave(groups):
@@ -42,7 +52,7 @@ def interleave(groups):
     return list(dict.fromkeys(i for row in zip_longest(*groups) for i in row if i is not None))
 
 
-# Match the same written magnitude and physical unit, without implicit conversion.
+# Compare dimensioned literals as exact rational numbers, without changing source text.
 _UNITS = {
     '赫兹':'Hz', '赫':'Hz', '千赫兹':'kHz', '千赫':'kHz', '兆赫兹':'MHz', '兆赫':'MHz',
     '吉赫兹':'GHz', '吉赫':'GHz', '伏特':'V', '伏':'V', '毫伏':'mV', '千伏':'kV',
@@ -51,14 +61,35 @@ _UNITS = {
     '帕斯卡':'Pa', '千帕':'kPa', '兆帕':'MPa', '瓦特':'W', '千瓦':'kW', '毫瓦':'mW',
     '纳米':'nm', '毫米':'mm', '厘米':'cm', '千米':'km', '千克':'kg', '毫克':'mg',
     '微法':'μF', '纳法':'nF', '皮法':'pF', '毫亨':'mH', '微亨':'μH'}
+_UNITS.update({'小时':'h','分钟':'min','摄氏度':'°C','℃':'°C','米每秒':'m/s',
+               '千米每小时':'km/h','公里每小时':'km/h','米':'m','克':'g','毫克':'mg',
+               '千瓦时':'kWh','瓦时':'Wh','伏安':'VA','皮秒':'ps','毫欧':'mΩ'})
+_SCALES = {}
+for _base,_units in {
+    's':{'h':3600,'min':60,'ms':'1e-3','μs':'1e-6','ns':'1e-9','ps':'1e-12'},
+    'Ω':{'kΩ':1000,'MΩ':1000000,'mΩ':'1e-3'},
+    'MHz':{'GHz':1000,'Hz':'1e-6','kHz':'1e-3'},
+    'mV':{'V':1000,'kV':1000000}, 'mA':{'A':1000,'μA':'1e-3'},
+    'Pa':{'kPa':1000,'MPa':1000000}, 'W':{'kW':1000,'mW':'1e-3'},
+    'm':{'km':1000,'cm':'1e-2','mm':'1e-3','nm':'1e-9'},
+    'kg':{'g':'1e-3','mg':'1e-6'}, 'Wh':{'kWh':1000},
+    'μF':{'nF':'1e-3','pF':'1e-6'}, 'mH':{'μH':'1e-3'},'m/s':{'km/h':'5/18'}
+}.items():
+    _SCALES.update({u:(_base,scale) for u,scale in _units.items()})
 _QUANTITY = re.compile(
-    r'(?<![0-9A-Za-z_.+−-])([+-]?\d+(?:\.\d+)?)\s*('+
+    r'(?<![0-9A-Za-z_.+−-])([+-]?\d{1,24}(?:\.\d{1,18})?(?:[eE][+-]?\d{1,2})?)\s*('+
     '|'.join(sorted(set(_UNITS).union(_UNITS.values()),key=len,reverse=True))+
-    r')(?![A-Za-z0-9_/²³·])')
+    r')(?![A-Za-z0-9_/²³·每])')
 
 
 def quantities(text):
-    return {(n,_UNITS.get(u,u)) for n,u in _QUANTITY.findall(text.replace('µ','μ').replace('−','-'))}
+    from fractions import Fraction
+    found=set()
+    for n,u in _QUANTITY.findall(text.replace('µ','μ').replace('−','-')):
+        base,scale=_SCALES.get(_UNITS.get(u,u),(_UNITS.get(u,u),1))
+        value=Fraction(n)*Fraction(scale)
+        found.add((str(value),base))
+    return found
 
 
 def distinct_pages(ranked, rows):
@@ -131,6 +162,51 @@ INSUFFICIENT = ('当前返回的正文没有充分覆盖问题。候选仅供定
                 '先核对原页、表格或换词检索，仍缺证据时明确说明无法确认。')
 
 
+_ROLE = re.compile(r'创始人|创办人|创立者|作者|负责人|发明人|发明者|主编|译者|导演|校长|董事长')
+_FIELD = re.compile(r'读数偏差|测量误差|相对误差|绝对误差|误差|出勤率|合格率|覆盖率|增长率|通过率|及格率|返修率|占比|营业额|净利润|总人口|出生日期|成立时间')
+_EMPTY = re.compile(r'尚未|未(?:知|公布|提供|披露|记录|确定|说明)|不详|暂无|待定|不清楚|缺失|保密|并非|不是|^无$')
+
+
+def requested_field(ask):
+    """Only identify direct lookups, not calculations about an attribute."""
+    if re.search(r'如何|为什么|怎么|计算|推导|求解|假设|如果|已知|若.+则', ask):
+        return None
+    for pattern,ending in [(_ROLE,r'(?:是|为)?(?:谁|哪位|哪些人)'),
+                           (_FIELD,r'(?:百分比)?(?:是|为|有)?(?:多少|几|何时|哪年|什么时候)')]:
+        for m in pattern.finditer(ask):
+            if not re.match(ending,ask[m.end():]):
+                continue
+            prefix = re.sub(r'^(请问|请查找|请告诉我|查询)', '', ask[:m.start()])
+            subject = re.split(r'第[0-9一二三四五六七八九十]+(?:组|轮|期|批|次)|[，,]', prefix)[0].rstrip('的')
+            field=m[0]
+            if field in ('创始人','创立者','创办人'):
+                field='创始人|创立者|创办人'
+            return subject,field,pattern is _ROLE
+    return None
+
+
+def field_supported(request, span, heading):
+    subject,field,role=request
+    for clause in re.split(r'[，,；;。！？!?]',span):
+        match=re.search(field,clause)
+        if not match:
+            continue
+        before=clause[:match.start()]
+        if role and subject and re.fullmatch(r'[^，。]{2,20}(?:是|担任|为)'+re.escape(subject)+r'的?',before) and not _EMPTY.search(before):
+            return True
+        if subject and subject not in before and not (subject in heading and
+                re.fullmatch(r'(?:第[0-9一二三四五六七八九十]+[组轮期批次])?的?',before)):
+            continue
+        value=re.sub(r'^(?:是|为|[:：]|等于|约|达|共)+','',clause[match.end():])
+        if not value or _EMPTY.search(value) or re.match('谁|多少|哪位',value):
+            continue
+        if field in ('读数偏差','相对误差','测量误差','绝对误差') and value.startswith('百分比'):
+            value=value[3:]
+        if role or re.search(r'\d|[一二三四五六七八九十百千万亿]',value):
+            return True
+    return False
+
+
 def evidence_check(q, result):
     """A conservative triage of retrieved text, never a proof of answerability."""
     import unicodedata
@@ -153,6 +229,8 @@ def evidence_check(q, result):
         if not record:
             constraints = [key for key in constraints if key.endswith('年')]
         quoted = anchors(part)
+        if len(result.get('subqueries',[]))>=3 and '分别' in q and not part.endswith('？'):
+            quoted.append(normalized(part))
         # Specific subject of an attribution request, without the generic document wording.
         subject = re.match(r'^(?:请问|请查找|请说明)?(.{2,36}?)(?:在|于)(?:这些|这份|本)?(?:资料|课件|文中|原文|教材|文档|文件)', ask)
         if subject:
@@ -163,10 +241,16 @@ def evidence_check(q, result):
             qualifier = re.sub(r'(?:校验|实验|测试|统计|记录|测量)+$', '', topic[1])
             if len(qualifier)>=2:
                 quoted.append(normalized(qualifier))
+        request = requested_field(ask)
         matched = []
         quoted = list(dict.fromkeys(quoted))
         for sid, body in sources:
-            for span in re.split(r'[。；！？;!?]', body) if constraints or percent else [body]:
+            heading = re.split(r'[。；！？;!?]',body,maxsplit=1)[0]
+            if len(heading)>48 or re.search(r'\d+%|第\d+[组轮期批次]',heading):
+                heading=''
+            for span in re.split(r'[。；！？;!?]', body) if constraints or percent or request else [body]:
+                if request and not field_supported(request,span,heading):
+                    continue
                 if not all(x in span for x in constraints):
                     continue
                 if percent and not re.search(r'\d(?:[.]\d+)?%|百分之[零一二三四五六七八九十百点\d]',span):
@@ -179,7 +263,7 @@ def evidence_check(q, result):
         if not sources:
             reason = '无正文候选'
         elif not matched or any(not any(k in normalized(body) for _,body in sources) for k in quoted):
-            reason = '指定对象、组别或数值未同时匹配'
+            reason = '未在同一记录找到所问对象和属性值' if request else '指定对象、组别或数值未同时匹配'
         else:
             focus = re.sub(r'请问|如何|说明|资料|根据|什么|哪个|多少|查询|查找|怎么|介绍|分别|有关|关于|的', ' ', ask)
             keys = set(re.findall(r'(?=([\u3400-\u9fff]{2}))',focus))
@@ -188,7 +272,7 @@ def evidence_check(q, result):
             if factual and keys and not any(k in body for _,body in sources for k in keys):
                 reason = '问题与候选缺少共同关键词'
         check = dict(query=part, reason=reason)
-        if constraints or percent or len(quoted)==1:
+        if request or constraints or percent or len(quoted)==1:
             check['constraint_matches'] = matched
         checks.append(check)
     needs = any(x['reason'] for x in checks)
@@ -342,18 +426,39 @@ def nearby(db, docs, scope, hits, key):
             return []
         seen = {(h['file'],h['page'],h['part']) for h in hits}
         result = []
-        # At most one boundary block on each side. Never splice two pages into one citation.
+        # Look past a boundary only on explicit continuation or a shared example ID.
+        example = re.compile(r'例题?\s*([一二三四五六七八九十百\d]+(?:[.-]\d+)?)')
+        chapter = re.compile(r'^\s*第[一二三四五六七八九十百\d]+章')
+        marker = example.search(first['text'])
         for direction,order in [(-1,'desc'),(1,'asc')]:
-            adjacent = page+direction
-            if adjacent<1:
-                continue
-            row = db.execute(
-                'select part,body from origin join vec using(id) where path=? and h=? and page=? '
-                'order by part '+order+' limit 1',(str(path),digest,adjacent)).fetchone()
-            if not row or (first['file'],adjacent,row[0]) in seen:
-                continue
-            result.append(dict(file=first['file'],page=adjacent,part=row[0],text=row[1],
-                               source_id='C'+str(len(result)+1),relative_to='S1'))
+            prior = first['text']
+            for step in range(1,5):
+                adjacent = page+direction*step
+                if adjacent<1:
+                    break
+                row = db.execute(
+                    'select part,body from origin join vec using(id) where path=? and h=? and page=? '
+                    'order by part '+order+' limit 1',(str(path),digest,adjacent)).fetchone()
+                if not row:
+                    break
+                text = row[1]
+                other = example.search(text)
+                if marker and other and marker[1]!=other[1]:
+                    break
+                if direction>0 and chapter.search(text):
+                    break
+                if step>1:
+                    left,right=(prior,text) if direction>0 else (text,prior)
+                    if not (re.search(r'见下页|接下页|未完待续|下页继续',left[-60:]) or
+                            re.match(r'\s*(?:接上页|续上页|承上页)',right) or
+                            (marker and other and marker[1]==other[1])):
+                        break
+                if (first['file'],adjacent,row[0]) not in seen:
+                    result.append(dict(file=first['file'],page=adjacent,part=row[0],text=text,
+                                       source_id='C'+str(len(result)+1),relative_to='S1'))
+                if chapter.search(text):
+                    break
+                prior=text
         if path.resolve(strict=True).is_relative_to(scope) and key(path)==digest:
             return result
     except OSError:

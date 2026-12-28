@@ -1,5 +1,6 @@
 """No model or daily data required for benchmark regression tests."""
 from collections import Counter
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -161,6 +162,22 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotIn('vision',result)
             self.assertEqual(batch.qwen.call_count,2)
 
+    def test_field_and_subject(self):
+        q='松柏站第1轮的读数偏差百分比是多少？'
+        for text in ['松柏站第1轮的出勤率为95%。','松柏站第1轮的读数偏差未知。北站第1轮的读数偏差为6%。']:
+            self.assertEqual(self.answer(q,text)['evidence']['status'],'needs_review')
+        who='苹果公司的创始人是谁？'
+        for body in ['苹果公司的营业额为三亿。','苹果公司的创始人尚未公布。']:
+            self.assertEqual(self.answer(who,body)['evidence']['status'],'needs_review')
+        for body in ['林海是苹果公司的创始人。','苹果公司的创办人是林海。']:
+            self.assertEqual(self.answer(who,body)['evidence']['status'],'unverified')
+        self.assertEqual(self.answer('已知总人数和男生人数，男生占比多少？','占比=部分/总体')['evidence']['status'],'unverified')
+
+    def test_three_questions(self):
+        from anchor_qa import subqueries
+        self.assertEqual(subqueries('请分别说明离心机、天平和气压计的用途。'),['离心机','天平','气压计'])
+        self.assertFalse(subqueries('如何测定旋转速度？这会不会造成偏差？如何纠正偏差？'))
+
     def test_missing_subject_and_distributed_sources(self):
         r = self.answer('电阻在课件中如何介绍？','本章讲电阻')
         self.assertEqual(r['evidence']['status'],'unverified')
@@ -196,7 +213,7 @@ class FusionTests(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock
         import numpy as np
-        with TemporaryDirectory() as temp, sqlite3.connect(':memory:') as conn:
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(':memory:')) as conn:
             root=Path(temp)
             doc=root/'Documents'
             db=SimpleNamespace(DOCS=doc,open_db=lambda:conn)
@@ -235,12 +252,21 @@ class RetrievalQuality(unittest.TestCase):
 
     def test_unit_boundaries(self):
         from anchor_qa import quantities
-        self.assertEqual(quantities('信号频率12兆赫兹，电压0.5毫伏'),{('12','MHz'),('0.5','mV')})
+        self.assertEqual(quantities('信号频率12兆赫兹，电压0.5毫伏'),{('12','MHz'),('1/2','mV')})
         self.assertEqual(quantities('12 MHz'),quantities('12兆赫'))
         self.assertEqual(quantities('−12毫安'),{('-12','mA')})
         for other in ['120MHz','12mHz','0.12MHz','12MHz/s','-12MHz','12kHz','12MHz2']:
             self.assertFalse(quantities('12MHz') & quantities(other))
         self.assertFalse(quantities('12毫秒') & quantities('12秒'))
+
+    def test_dimensioned_values(self):
+        from anchor_qa import quantities
+        for a,b in [('12小时','720 min'),('100摄氏度','100°C'),('1kΩ','1e3 欧姆'),
+                    ('36 km/h','10米每秒'),('3300mV','3.3伏'),('1微法','1000 nF')]:
+            self.assertTrue(quantities(a))
+            self.assertEqual(quantities(a),quantities(b))
+        self.assertNotEqual(quantities('1千瓦时'),quantities('1千瓦'))
+        self.assertNotEqual(quantities('1mΩ'),quantities('1MΩ'))
 
     def test_repetitions(self):
         from anchor_qa import distinct_pages
@@ -251,7 +277,7 @@ class RetrievalQuality(unittest.TestCase):
     def test_neighbor_revision_scope_and_overlap(self):
         from anchor_qa import nearby
         import sqlite3
-        with TemporaryDirectory() as temp,sqlite3.connect(':memory:') as db:
+        with TemporaryDirectory() as temp,closing(sqlite3.connect(':memory:')) as db:
             root=Path(temp)
             path=root/'book.pdf'
             path.touch()

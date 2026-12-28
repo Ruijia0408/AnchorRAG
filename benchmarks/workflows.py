@@ -163,9 +163,69 @@ def context_probes():
     save(out/'complete.json',dict(rows=len(tasks),sha=sha(out/'rows.jsonl')))
 
 
+def review_fields():
+    out,db=isolated('fields')
+    import rag, pymupdf
+    scope=db.DOCS/'Fixture'
+    scope.mkdir()
+    sites='梧桐 竹林 海湾 西山 东江 南门 白石 林海 月湖 云台 河口 青松'.split()
+    tasks=[]
+    for i,site in enumerate(sites):
+        with pymupdf.open() as doc:
+            for j in range(3):
+                v=(f'{site}站第2轮的读数偏差为{5+i}%。' if i%2==0 else f'{site}站第2轮的到场率为{70+i}%。')
+                t=[f'{site}站第1轮的读数偏差为2%。',v,f'{site}站第3轮的读数偏差为3%。'][j]
+                doc.new_page().insert_text((32,60),t,fontname='china-s',fontsize=14)
+            doc.save(scope/f'{i}.pdf')
+        tasks.append((site+'站第2轮的读数偏差百分比是多少？',i%2==1,f'{i}.pdf',2))
+        name=site+'设备公司'
+        (scope/f'{i}.txt').write_text(name+('的创始人是林森。' if i%2==0 else '的注册资本为三万元。'),encoding='utf8')
+        tasks.append((name+'的创始人是谁？',i%2==1,f'{i}.txt',1))
+    budget()
+    with db.open_db() as conn:rag.sync(conn)
+    rows=[]
+    for q,missing,file,page in tasks:
+        budget()
+        r=rag.search(q,scope='Fixture',check_image=False)
+        rows.append([q,missing,r['evidence']['status']=='needs_review',any(Path(h['file']).name==file and h['page']==page for h in r['hits'])])
+
+    save(out/'checks.json',rows)
+    save(out/'complete.json',dict(rows=len(rows),sha=sha(out/'checks.json')))
+
+
+def review_search():
+    out,db=isolated('review')
+    import rag,pymupdf
+    f=db.DOCS/'Lab'
+    f.mkdir()
+    for i,(sub,desc) in enumerate([('离心机','旋转速度'),('天平','质量差'),('气压计','气体压强'),('干湿计','空气湿度')]):
+        (f/f'sub{i}.txt').write_text(sub+'的用途是测定'+desc+'。',encoding='utf8')
+    for i,val in enumerate(['1 kΩ','100 Ω','1 Ω','1000 kΩ','2 h','20 min','3.3 V','33 mV','100 °C','10 °C','36 km/h','10 km/h']):
+        (f/f'm{i}.txt').write_text('标准读数为 '+val+'，仪器编号 Q'+str(i)+'。',encoding='utf8')
+    with pymupdf.open() as doc:
+        for line in ['第七章 动力学','例题12 飞轮的角动量推导','例题12（续）从力矩积分，未完待续','续上页 将初值代入，见下页','解答 角速度增量与作用时间成正比','第八章 统计']:
+            doc.new_page().insert_text((32,60),line,fontname='china-s',fontsize=14)
+        doc.save(f/'demo.pdf')
+    budget()
+    with db.open_db() as conn:rag.sync(conn)
+    rows=[]
+    for q,n in [('请分别说明离心机、天平和气压计的用途。',3),('请分别说明离心机、天平、气压计和干湿计的用途。',4),('如何测定旋转速度？另外，如何测量气体压强？还有，怎样测量空气湿度？',3),('飞轮的角动量推导例题12',1)]+[('标准读数为'+v+'的仪器编号是什么？',1) for v in ['1000欧姆','120分钟','3300毫伏','100摄氏度','10米每秒']]:
+        budget()
+        r=rag.search(q,scope='Lab',limit=n,check_image=False)
+        rows.append([q,[x['file'].split('\\')[-1] for x in r['hits']],[x['page'] for x in r['hits']+r.get('context',[])],r.get('subqueries',[])])
+    print(json.dumps(rows,ensure_ascii=False))
+
+    save(out/'checks.json',rows)
+    save(out/'complete.json',dict(rows=len(rows),sha=sha(out/'checks.json')))
+
+
 if __name__=='__main__':
     import sys
-    if sys.argv[1:]==['--context']:
+    if sys.argv[1:]==['--fields']:
+        review_fields()
+    elif sys.argv[1:]==['--review-search']:
+        review_search()
+    elif sys.argv[1:]==['--context']:
         context_probes()
     else:
         main()
