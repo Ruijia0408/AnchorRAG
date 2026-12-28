@@ -482,6 +482,44 @@ class MultimodalTests(unittest.TestCase):
             self.assertIn('语音 清点工具。',data)
             self.assertEqual(len(data.splitlines()),2)
 
+    def test_spoken_measurements_and_title_cache(self):
+        import sqlite3, video_align as av
+        from anchor_qa import quantities
+        for spoken,numeric in [('十五毫安','15mA'),('负三点五毫伏','-3.5mV'),
+                               ('两毫米','2mm'),('九十九秒','99s')]:
+            self.assertEqual(av.spoken_quantities(spoken),quantities(numeric))
+        for unsupported in ('一百二十毫安','十几毫安','三四毫安','第三秒'):
+            self.assertFalse(av.spoken_quantities(unsupported))
+        title='电流校准时，'
+        def events(number):
+            line=title+'测量值为'+number+'毫安。'
+            return [(0,0,'frame','','电流校准 12 毫安','',''),
+                    (0,5000,'asr',line,line,'','')]
+        def split(text,*args):
+            return [(300,1000,title),(1200,4000,text[len(title):])]
+        with closing(sqlite3.connect(':memory:')) as c, patch('audio_local.phrases',side_effect=split):
+            av.schema(c)
+            key=next(av.groups([events('十二')[0],(300,1000,'phrase:0:0','',title,'','')]))[1]
+            c.execute('insert into av_match values(?,?)',(key,json.dumps([0,'术语'])))
+            for number in ('12','十二'):
+                self.assertIn('量值相符',str(av.resolve(c,events(number))))
+            for number in ('15','十五'):
+                self.assertFalse(av.resolve(c,events(number)))
+
+    def test_spoken_measurements_keep_existing_cache_signature(self):
+        import sqlite3, video_align as av
+        frames=[(0,0,'frame','','间隔 18 毫米','',''),
+                (3200,3200,'frame','','间隔 29 毫米','','')]
+        with closing(sqlite3.connect(':memory:')) as c:
+            av.schema(c)
+            for n,expected in [('十八',True),('十九',False)]:
+                text=f'条纹间隔为{n}毫米。'
+                events=frames+[(200,2200,'asr',text,text,'','')]
+                _,sig,_,cand=next(av.groups(events))
+                self.assertEqual(len(cand),2)
+                c.execute('insert into av_match values(?,?)',(sig,json.dumps([0,'术语'])))
+                self.assertEqual(bool(av.resolve(c,events)),expected)
+
     def test_measured_slide_conflicts(self):
         import video_align as av
         def choices(body, flag='', t=0):

@@ -115,6 +115,28 @@ def match(a: int, b: int, text: str, candidates, vec) -> list:
     return [best[1], best[2] + ('·存疑' if best[3] else '')]
 
 
+_SPOKEN = re.compile(
+    r'(?<![零〇一二两三四五六七八九十百千万亿点负第几多到\d.])'
+    r'(负?)([一二三四五六七八九]?十[一二三四五六七八九]?|[零一二两三四五六七八九])'
+    r'(?:点([零一二三四五六七八九]{1,6}))?'
+    r'(?=\s*(?:毫安|微安|安培|毫伏|伏特|欧姆|千欧|毫米|厘米|纳米|毫秒|秒|千赫兹|兆赫兹|赫兹|摄氏度))')
+_DIGITS = str.maketrans('零一二三四五六七八九两', '01234567892')
+
+
+def spoken_quantities(text):
+    """Conservative 0–99 spoken measurements, for matching only."""
+    from anchor_qa import quantities
+    def convert(match):
+        sign, whole, fraction = match.groups()
+        whole = whole.translate(_DIGITS)
+        if '十' in whole:
+            left, right = whole.split('十')
+            whole = (left or '1') + (right or '0')
+        decimal = '.' + fraction.translate(_DIGITS) if fraction else ''
+        return ('-' if sign else '') + whole + decimal
+    return quantities(_SPOKEN.sub(convert, text))
+
+
 def earlier_slide(text, frame, start):
     """A distant match is a reference to an earlier frame, not proof it stayed visible."""
     t, body, flag = frame
@@ -180,6 +202,9 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
         return index
     times = audio_local.saved(c, voice)
     owners = {}
+    following = {}
+    contradicted = set()
+    frame_times = [r[0] for r in events if r[2]=='frame']
     expanded = []
     for r in events:
         a, b, src, _, text, flag, _ = r
@@ -190,6 +215,10 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
         for i, (x, y, body) in enumerate(phrases):
             code = f'phrase:{a}:{i}'
             owners[x, y, code] = (a, b, src)
+            if i+1 < len(phrases) and body.rstrip().endswith(('，', ',')):
+                start, end, tail = phrases[i+1]
+                if start-y <= 700 and spoken_quantities(tail) and not spoken_quantities(body):
+                    following[x, y, code] = (end, tail)
             expanded.append((x, y, code, body, body, flag, ''))
 
     for key, sig, text, cand in groups(expanded):
@@ -206,12 +235,33 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
             c.commit()
         if result:
             owner = owners.get(key, key)
+            # Check after both inference and cache lookup. A title-only match
+            # must not mask a contradictory measurement after a short comma.
+            t = result[0]
+            measurement = text if _SPOKEN.search(text) else ''
+            if key in following:
+                end, tail = following[key]
+                j = bisect.bisect_right(frame_times, t)
+                if t <= key[0] and (j == len(frame_times) or frame_times[j] >= end):
+                    measurement = tail
+            if measurement:
+                from anchor_qa import quantities
+                import video3
+                body = next((s for stamp,s,_ in cand if stamp==t), '')
+                shown = quantities(video3.separate_hints({},t,body))
+                spoken = spoken_quantities(measurement)
+                if shown and spoken:
+                    if shown.isdisjoint(spoken):
+                        contradicted.add(owner)
+                        continue
+                    if spoken <= shown:
+                        result = [t, result[1]+'·量值相符']
             choices = index.setdefault(owner, [])
             if not any(v[1] == result[0] for v in choices):
                 choices.append(_link(key[0], result))
 
     if owners and vec is None:
-        needed = set(owners.values()) - index.keys()
+        needed = set(owners.values()) - index.keys() - contradicted
         for key, sig, _, _ in groups(events):
             if key not in needed:
                 continue
