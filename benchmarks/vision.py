@@ -83,6 +83,54 @@ def norm(x):
     return re.sub(r'\s+', '', x).replace('−','-').replace('∣','|').replace('^2','²').replace('^3','³')
 
 
+def notation(text):
+    """Narrow notation comparison only. Never replace the original or infer missing indices."""
+    symbols = {'alpha':'α','beta':'β','gamma':'γ','delta':'δ','Delta':'Δ','Sigma':'Σ','theta':'θ',
+               'lambda':'λ','mu':'μ','pi':'π','rho':'ρ','sigma':'σ','tau':'τ','omega':'ω','eta':'η',
+               'phi':'φ','Phi':'Φ','cup':'∪','cos':'cos','sin':'sin','ln':'ln','sqrt':'√'}
+    value = re.sub(r'\\([A-Za-z]+)',lambda m:symbols.get(m[1],m[0]),text)
+    value = re.sub(r'([√^])\{([A-Za-z0-9α-ω]|\([^{}]+\))\}',r'\1\2',value)
+    value = re.sub(r'\^([23])(?![0-9.])',lambda m:'²' if m[1]=='2' else '³',value)
+    return re.sub(r'\s+', '', value).replace('−','-').replace('∣','|')
+
+
+def audit_formulas(folder, destination):
+    from html import escape
+    from report import load_run
+    rows,meta = load_run(folder,'vision')
+    if any((p/'.git').exists() or (p/'knowledge.sqlite').exists() for p in destination.resolve().parents):
+        raise ValueError('Choose an external directory')
+    results=[]
+    for row in rows:
+        if row['group']!='scan':
+            continue
+        try:
+            values=json.loads(row['output'])['values']
+            if not isinstance(values,list) or len(values)!=len(row['gold']):
+                raise ValueError
+        except (ValueError,TypeError,KeyError):
+            values=[None]*len(row['gold'])
+        for i,(gold,actual,strict) in enumerate(zip(row['gold'],values,row['correct']),1):
+            same=isinstance(actual,str) and notation(gold)==notation(actual)
+            label='原规则通过' if strict else '仅记法差异' if same else '需核图'
+            results.append([row['file'],i,gold,actual,label])
+    if len(results)!=100:
+        raise ValueError('Expected 100 formula records')
+    counts={k:sum(r[-1]==k for r in results) for k in ['原规则通过','仅记法差异','需核图']}
+    destination.mkdir(parents=True,exist_ok=False)
+    save(destination/'audit.json',dict(sha=sha(folder/'rows.jsonl'),model=meta['model'],counts=counts,rows=results))
+    from report import table
+    body="""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公式核验</title><style>body{font:16px/1.6 system-ui;color:#153f48;background:#f2f6f7;max-width:1100px;padding:3vw;margin:auto}
+td,th{padding:8px;text-align:left;white-space:nowrap;border-bottom:1px solid #dae7ec}th{background:#d9ece8}
+table{background:white;width:100%;border-collapse:collapse}.scroll{overflow:auto}td:nth-child(3),td:nth-child(4){font-family:monospace}</style>
+<h1>公式转录 · 原始输出核验</h1><p>使用既有输出，不重新推理。保留原判分，只对差异项额外检查部分符号、函数名和括号。记法一致不证明代数等价。下标、未知命令和结构差异保留待核。样本为十页合成图像。</p>"""
+    for label in ('需核图','仅记法差异','原规则通过'):
+        body+=f'<h2>{escape(label)} · {counts[label]}</h2>'+table('文件 行 预设原式 模型输出',
+                    [r[:4] for r in results if r[-1]==label])
+    (destination/'audit.html').write_text(body+'</html>',encoding='utf8')
+
+
 def gpu_check(first=False):
     text = subprocess.check_output(['nvidia-smi','--query-gpu=temperature.gpu,utilization.gpu,memory.free',
                                     '--format=csv,noheader,nounits'],text=True,timeout=6)
@@ -182,4 +230,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    if sys.argv[1:2]==['audit']:
+        audit_formulas(Path(sys.argv[2]),Path(sys.argv[3]))
+    else:
+        main()

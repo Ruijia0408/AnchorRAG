@@ -266,3 +266,14 @@ class RetrievalQuality(unittest.TestCase):
             self.assertEqual(nearby(db,root,root,hits,lambda _: 'changed'),[])
             hits.append(dict(file='book.pdf',page=3,part=1,text='3'))
             self.assertEqual([p['page'] for p in nearby(db,root,root,hits,key)],[1])
+
+
+class FormulaAudit(unittest.TestCase):
+    def test_notation_is_conservative(self):
+        from vision import notation
+        self.assertEqual(notation(r'\Delta E=mg\Delta h'),notation('ΔE=mgΔh'))
+        self.assertEqual(notation(r'\pi r^{2}'),notation('πr²'))
+        self.assertNotEqual(notation(r'\rhogh'),notation('ρgh'))
+        self.assertNotEqual(notation('N_0'),notation('N0'))
+        self.assertNotEqual(notation('x^20'),notation('x²0'))
+        self.assertNotEqual(notation('n!/(k!(n-k)!)!'),notation('n!/(k!(n-k)!)'))

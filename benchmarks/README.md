@@ -104,3 +104,7 @@ Set-Location $src
 使用 `benchmarks/report.py quality manifest.json report-dir` 对照。清单是 JSON 对象，baseline 指向完整原版课程批次。fusion 指向开发组的全部 80 题，application 指向新版 100 题，semantic_base、semantic、transfer_base、transfer 分别指向改写和换场景两组的原版及新版 50 题。除 baseline 外，各字段均为批次目录的绝对路径数组。模型哈希、分组数量和题目不一致时停止汇总。比较需要保留各批次合成数据库，报告额外使用生成器中的文字核对每个文件与页码。
 
 `benchmarks/workflows.py --context` 单独测试同名跨课程干扰、章节、相邻解答和数值单位。每次只返回一个主命中，邻页独立计分。原版对照采用相同的评测脚本和旧应用模块。该测试使用 6 份三页合成 PDF 和 12 个数值记录，不能推断大型课件的整体表现。
+
+## 第四阶段公式错例核验
+
+在干净评测快照中用  `python -X utf8 benchmarks/vision.py audit <原视觉批次目录> <新报告目录>` 读取已完成的结构化视觉评测。audit.html 与 audit.json 区分原判分通过、额外记法匹配和待核图。原始输出与原判分不改写，模型无需重跑。记法核查只识别已列出的 LaTeX 命令、部分幂与根号括号，不把下标、未知命令或代数等价式自动判对。
