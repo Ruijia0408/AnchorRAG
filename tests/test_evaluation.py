@@ -459,6 +459,29 @@ class MultimodalTests(unittest.TestCase):
             self.assertEqual(replay(head='禁止通行'),2)
             self.assertEqual(replay(flag='存疑'),2)
 
+    def test_aligned_repeat_across_blocks_and_clipped_sentences(self):
+        import audio_local, speech, sqlite3
+        with closing(sqlite3.connect(':memory:')) as c:
+            audio_local.schema(c)
+            def display(prefix,head,rest,delay=0):
+                rows=[]
+                for a,b,s,offset,dt in [(0,40000,prefix+head+'。',len(prefix),0),
+                                         (39100,63000,head+rest,0,delay)]:
+                    items=[[offset+j,offset+j+1,39200+100*j+dt,39300+100*j+dt]
+                           for j in range(len(head))]
+                    c.execute('insert or replace into word_time values(?,?,?,?,?,?)',
+                              ('job',a,b,audio_local.signature(s),'aligned',json.dumps(items)))
+                    rows.append((a,b,'asr',s,s,'',''))
+                return speech.compact(rows,connection=c,job='job')
+            self.assertEqual(display('记录。','将','数据归档。').count('将'),1)
+            self.assertEqual(display('记录。','将','数据归档。',90).count('将'),2)
+            self.assertEqual(display('记录。','不','要断电。').count('不'),2)
+            self.assertEqual(display('记录','结果','及时归档。').count('结果'),2)
+            data=display('整理','实验器材','，清点工具。')
+            self.assertEqual(data.count('实验器材'),1)
+            self.assertIn('语音 清点工具。',data)
+            self.assertEqual(len(data.splitlines()),2)
+
     def test_measured_slide_conflicts(self):
         import video_align as av
         def choices(body, flag='', t=0):

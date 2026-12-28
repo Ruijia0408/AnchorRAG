@@ -602,10 +602,20 @@ def _aligned_repeat(c, job, prior, current):
     x,y,body = current
     if not (a < x < b < y and text.endswith('。')):
         return ''
-    for n in range(min(18,len(text)-1,len(body)),3,-1):
+    for n in range(min(18,len(text)-1,len(body)),0,-1):
         head = body[:n]
-        if text.endswith(head+'。') and re.fullmatch(r'[\u4e00-\u9fff]+',head) and not _RE_OVERLAP_GUARD.search(head):
-            break
+        if not text.endswith(head+'。') or not re.fullmatch(r'[\u4e00-\u9fff]+',head):
+            continue
+        if n < 4:
+            # A cut-off new sentence can be short. Keep the complete right-hand
+            # sentence, including any negation, and require tighter timing.
+            if not text.endswith('。'+head+'。') or len(body)<=n or not body[n].isalnum():
+                continue
+            if _RE_OVERLAP_GUARD.fullmatch(head):
+                continue
+        elif _RE_OVERLAP_GUARD.search(head):
+            continue
+        break
     else:
         return ''
     if not table_exists(c,'word_time'):
@@ -627,7 +637,7 @@ def _aligned_repeat(c, job, prior, current):
     if len(left)!=n or len(right)!=n:
         return ''
     for i,((j,s,e),(k,t,f)) in enumerate(zip(left,right)):
-        if i!=j or j!=k or max(abs(s-t),abs(e-f))>120 or min(e,f)<=max(s,t):
+        if i!=j or j!=k or max(abs(s-t),abs(e-f))>(60 if n<4 else 120) or min(e,f)<=max(s,t) or (n<4 and min(e,f)-max(s,t)<60):
             return ''
     return head
 
@@ -643,12 +653,20 @@ def compact(rows, *, connection=None, job=None) -> str:
             txt = '[无法识别]'
         joined = False
         if prev and not flag and not prev[3] and a < prev[1] and src == 'asr' and prev[2] == 'asr':
-            if (connection is not None and job and blocks and blocks[-1][1]==prev[1]
-                    and b-blocks[-1][0]<=60000 and len(blocks[-1][3])+len(txt)<480):
+            if connection is not None and job and blocks and blocks[-1][1]==prev[1]:
                 head = _aligned_repeat(connection,job,(prev[4],prev[1],prev[5]),(a,b,txt))
                 if head and len(txt)>len(head) and blocks[-1][3].endswith(head+'。'):
-                    blocks[-1][3] = blocks[-1][3][:-1]
-                    txt = txt[len(head):]
+                    if len(head) < 4:
+                        blocks[-1][3] = blocks[-1][3][:-len(head)-1]
+                    elif b-blocks[-1][0]<=60000 and len(blocks[-1][3])+len(txt)<480:
+                        blocks[-1][3] = blocks[-1][3][:-1]
+                        txt = txt[len(head):]
+                    else:
+                        # Keep timestamps on both display blocks. A repeated
+                        # prefix may be followed by the actual clause separator.
+                        rest = txt[len(head):]
+                        if rest.lstrip('，。'):
+                            txt = rest.lstrip('，。')
                     joined = True
             if not joined:
                 for i in range(min(18, len(prev[0]), len(txt)), 3, -1):
