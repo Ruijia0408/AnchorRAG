@@ -142,7 +142,7 @@ class EvidenceTests(unittest.TestCase):
         from unittest.mock import Mock
         with TemporaryDirectory() as temp:
             batch = Mock(model='test')
-            batch.qwen.return_value = '{"labels":[1,2],"values":[25,30]}'
+            batch.qwen.return_value = '{"series":"single","labels":[1,2],"values":[25,30]}'
             lib = SimpleNamespace(visual=lambda p: True, display=lambda *a: b'page')
             rag_stub = SimpleNamespace(docs=Path(temp),lib=lib)
             page = dict(file='chart.png',page=2,source_id='S1')
@@ -151,16 +151,28 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result['vision']['chart']['differences'],[[1,2,5]])
             self.assertEqual(result['vision']['source_id'],'S1')
             batch.request.assert_not_called()
-            batch.qwen.return_value = '{"labels":[1,1],"values":[25,30]}'
+            for series in ('multiple','unclear',None):
+                batch.qwen.return_value=json.dumps(dict(series=series,labels=[1,2],values=[25,30]))
+                result=dict(check_page=page,warnings=[],evidence={},hits=[])
+                anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
+                self.assertEqual(result['evidence']['status'],'needs_review')
+                self.assertNotIn('原图机器观察',anchor_qa.messages('差值',result)[1]['content'])
+                self.assertEqual(result['vision']['verification'],'ambiguous')
+                self.assertNotIn('chart',result['vision'])
+                batch.request.assert_not_called()
+            batch.qwen.return_value = '{"series":"single","labels":[1,1],"values":[25,30]}'
             batch.request.return_value = dict(choices=[dict(message=dict(content='核图'),finish_reason='stop')])
             result = dict(check_page=page,warnings=[])
             anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
             self.assertNotIn('chart',result['vision'])
             self.assertTrue(result['warnings'])
+            self.assertEqual(batch.qwen.call_count,5)
+            batch.reset_mock()
             result = dict(check_page=dict(page,file='../external.png'),warnings=[])
             anchor_qa.inspect_page('表中编号1与2的差值',result,batch,rag_stub)
             self.assertNotIn('vision',result)
-            self.assertEqual(batch.qwen.call_count,2)
+            batch.qwen.assert_not_called()
+            batch.request.assert_not_called()
 
     def test_field_and_subject(self):
         q='松柏站第1轮的读数偏差百分比是多少？'
