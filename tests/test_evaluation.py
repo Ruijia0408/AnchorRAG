@@ -333,8 +333,14 @@ class MultimodalTests(unittest.TestCase):
         for q in ('表中编号4的值','表中编号1、2、4的值'):
             with self.assertRaises(ValueError):
                 qa.chart_facts(q,'{"labels":[1,2],"values":[12,14]}')
-        for q in ('多系列图表的最大值','表中编号-1与2的差值'):
+        for q in ('多系列图表的最大值','表中编号-1与2的差值','图中两条折线的最大值',
+                  '图表中 A、B 两个系列的最大值','图表中左右轴的最小值','双纵轴图中编号1和2的差值',
+                  '图中甲乙两组数据的平均值','柱状图中三组数据的平均值','图中编号1与-2的差值'):
             self.assertFalse(qa.chart_query(q))
+            with self.assertRaises(ValueError):
+                qa.chart_facts(q,'{"labels":[1,2],"values":[3,7]}')
+        for q in ('图表中编号10与40的差值','表中编号1、2、3的平均值','折线图的最大值对应的编号','柱状图中编号42的值'):
+            self.assertTrue(qa.chart_query(q))
 
     def test_region_is_not_a_page_review(self):
         import io
