@@ -28,6 +28,11 @@ jobs = REPORTS
 jobs.mkdir(exist_ok=True)
 
 _RE_CHAP_START = re.compile(r'^(第.{1,8}[章篇]|Chapter +[0-9])', re.I)
+_RE_CONTINUATION = re.compile(
+    r'上(?:一)?(?:页|式|图|表|例|节|段)|前(?:一)?(?:页|式|图|表|例|节|段)|上述条件|续前页|接上文|'
+    r'\b(?:previous|preceding)\s+(?:page|equation|figure|table|example|section)\b',
+    re.I,
+)
 _RE_STRIP_PREFIX = re.compile(
     r'^(?:[一二三四五六七八九十]+、|\d+[.、]|[①②③④⑤⑥⑦⑧⑨⑩]|'
     r'(?:出处与原文|核心观点|核心论断|本质揭露|原则界定|典范案例|典籍依据|典籍原文|地位|关系|路径|特征|表现|虚伪性表现|道与德的关系|全章结构|全章主旨|三大着力点|修德第三层次)[①②③④⑤⑥⑦⑧⑨⑩\d—\-：:]*)+'
@@ -221,11 +226,12 @@ def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False)
             p = source_path(r)
             obj = extract(p, r['page'])
             uid, n = obj['uid'], r['n']
-            alias_row = c.execute(
+            continuation = bool(_RE_CONTINUATION.search(obj['text']))
+            alias_row = None if strict or continuation else c.execute(
                 'select n from unit where j=? and uid=? and alias is null order by n limit 1',
                 (job, uid),
             ).fetchone()
-            alias = alias_row[0] if alias_row and not strict else None
+            alias = alias_row[0] if alias_row else None
             card = None
             rev = 0
 
@@ -306,10 +312,12 @@ def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False)
                 ):
                     rev = 0
                     reasons.append('对照整图核实差异，仍有疑点请写入 doubts')
-                if not strict and route == 'text' and '抽检' not in reasons:
+                if continuation:
+                    reasons.append('依赖前文，独立核对适用条件')
+                if not strict and not continuation and route == 'text' and '抽检' not in reasons:
                     old = c.execute(
-                        'select card from unit where uid=? and name=? and h=? and checked=1 and card is not null and j<>? order by rowid desc limit 1',
-                        (uid, r['name'], r['h'], job),
+                        'select card from unit where uid=? and name=? and h=? and page=? and checked=1 and card is not null and j<>? order by rowid desc limit 1',
+                        (uid, r['name'], r['h'], r['page'], job),
                     ).fetchone()
                     if old:
                         prior = json.loads(old[0])
@@ -386,6 +394,14 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
                     item['doubts'] = saved_card['doubts']
             else:
                 info = extract(p, r['page'])
+                if r['page'] > 1 and _RE_CONTINUATION.search(info['text']):
+                    # A navigation hint, not proof that the antecedent is on that page.
+                    prior = c.execute(
+                        'select n from unit where j=? and n=? and name=? and h=? and page=?',
+                        (job, n-1, r['name'], r['h'], r['page']-1),
+                    ).fetchone()
+                    if prior:
+                        item['previous_unit'] = prior[0]
                 if stage == 'source' or r['route'] == 'text':
                     item['text'] = info['text']
                 elif r['route'] == 'image':

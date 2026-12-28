@@ -104,6 +104,46 @@ def main():
     print(json.dumps(checks,ensure_ascii=False))
 
 
+def repeated_context():
+    """The same follow-up sentence can refer to different preceding conditions."""
+    out,db=isolated('continuations')
+    import library3 as lib
+    folder=db.DOCS/'Contexts'
+    folder.mkdir()
+    tails=['按上页条件计算本次实验的温差。','由上式可得实验结果，继续推导。',
+           'Use the previous page to determine the sampling period.','温度计用于测量温度。']
+    for i,tail in enumerate(tails):
+        for j in range(2):
+            first=f'第{i+1}组。实验初温为{10+j}度。'
+            (folder/f'{i}-{j}.txt').write_text(first.ljust(3499,'甲')+'\n'+tail,encoding='utf8')
+    goal='对照不同实验条件'
+    job=lib.full_start('Contexts',goal)['job']
+    for _ in range(10):
+        budget()
+        lib.full_prepare(job,amount=4)
+        if not lib.full_status(job)['prepare']['pending']:
+            break
+    state=lib.full_start('Contexts',goal)
+    if state['prepare']['pending'] or state['total']!=16:
+        raise RuntimeError('Incomplete preparation')
+    cursor=1
+    entries=[]
+    while cursor:
+        chunk=lib.full_read(job,cursor,amount=3)
+        entries.extend(chunk['units'])
+        if chunk['next'] and chunk['next']<=cursor:
+            raise RuntimeError('Stalled cursor')
+        cursor=chunk['next']
+    counts=[sum(x['page']==2 and x['text'].strip()==tail for x in entries) for tail in tails]
+    linked=sum(x.get('previous_unit')==x['unit']-1 for x in entries if x['page']==2)
+    stats=dict(counts=counts,linked=linked,duplicates=state['duplicates'],read=len(entries))
+    save(out/'counts.json',stats)
+    if counts!=[2,2,2,1] or linked!=6 or state['duplicates']!=1 or len(entries)!=15:
+        raise RuntimeError('Dependent pages lost or independent duplicate not reused')
+    save(out/'complete.json',dict(sha=sha(out/'counts.json')))
+    print(stats)
+
+
 def context_probes():
     """Scoped synthetic handouts with titles, worked examples and numeric distractors."""
     import time
@@ -228,7 +268,9 @@ def review_search():
 
 if __name__=='__main__':
     import sys
-    if sys.argv[1:]==['--fields']:
+    if sys.argv[1:]==['--continuations']:
+        repeated_context()
+    elif sys.argv[1:]==['--fields']:
         review_fields()
     elif sys.argv[1:]==['--review-search']:
         review_search()
