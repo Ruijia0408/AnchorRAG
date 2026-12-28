@@ -428,6 +428,27 @@ class MultimodalTests(unittest.TestCase):
         self.assertFalse(av.earlier_slide(query,(0,slide,'存疑'),72000))
         self.assertFalse(av.earlier_slide(query,(0,slide,''),180001))
 
+    def test_overlap_needs_matching_word_times(self):
+        import audio_local, speech, sqlite3
+        with closing(sqlite3.connect(':memory:')) as c:
+            audio_local.schema(c)
+            def replay(offset=0, stale=False, head='实验器材', flag=''):
+                rows=[]
+                for a,b,s,index,shift in [(0,24000,'准备'+head+'。',2,0),
+                                           (23100,47100,head+'，开始实验。',0,offset)]:
+                    items=[[j+index,j+index+1,23200+j*100+shift,23300+j*100+shift]
+                           for j in range(len(head))]
+                    sig='old' if stale else audio_local.signature(s)
+                    c.execute('insert or replace into word_time values(?,?,?,?,?,?)',
+                              ('test',a,b,sig,'aligned',json.dumps(items)))
+                    rows.append((a,b,'asr',s,s,flag,''))
+                return speech.compact(rows,connection=c,job='test').count(head)
+            self.assertEqual(replay(40),1)
+            self.assertEqual(replay(500),2)
+            self.assertEqual(replay(stale=True),2)
+            self.assertEqual(replay(head='禁止通行'),2)
+            self.assertEqual(replay(flag='存疑'),2)
+
     def test_measured_slide_conflicts(self):
         import video_align as av
         def choices(body, flag='', t=0):

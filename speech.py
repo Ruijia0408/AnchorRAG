@@ -12,7 +12,7 @@ import sys
 import threading
 from pathlib import Path
 
-from dbcore import ROOT, DATA
+from dbcore import ROOT, DATA, table_exists
 import audio_local
 import media_v1 as media
 
@@ -587,23 +587,70 @@ def summary(c, path: str) -> dict:
     }
 
 
-def compact(rows) -> str:
+def _aligned_repeat(c, job, prior, current):
+    # Only collapse a punctuation-separated repeat when both windows independently
+    # locate the same characters at the same time. Raw source rows stay intact.
+    a,b,text = prior
+    x,y,body = current
+    if not (a < x < b < y and text.endswith('。')):
+        return ''
+    for n in range(min(18,len(text)-1,len(body)),3,-1):
+        head = body[:n]
+        if text.endswith(head+'。') and re.fullmatch(r'[\u4e00-\u9fff]+',head) and not _RE_OVERLAP_GUARD.search(head):
+            break
+    else:
+        return ''
+    if not table_exists(c,'word_time'):
+        return ''
+    def aligned(start,end,s,offset):
+        row=c.execute("select sig,items from word_time where job=? and a=? and b=? and state='aligned'",
+                      (job,start,end)).fetchone()
+        if not row or row[0]!=audio_local.signature(s):
+            return []
+        try:
+            items=json.loads(row[1])
+            if not isinstance(items,list):
+                return []
+            return [(l-offset,u,v) for l,r,u,v in items if offset<=l<offset+n and r==l+1 and start<=u<v<=end]
+        except (ValueError,TypeError):
+            return []
+    left=aligned(a,b,text,len(text)-1-n)
+    right=aligned(x,y,body,0)
+    if len(left)!=n or len(right)!=n:
+        return ''
+    for i,((j,s,e),(k,t,f)) in enumerate(zip(left,right)):
+        if i!=j or j!=k or max(abs(s-t),abs(e-f))>120 or min(e,f)<=max(s,t):
+            return ''
+    return head
+
+
+def compact(rows, *, connection=None, job=None) -> str:
     blocks = []
     prev = None
     for a, b, src, raw, txt, flag, _ in rows:
+        original = txt
         if not txt and not flag:
             continue
         if '$LANG' in txt or '<|im_' in txt:
             txt = '[无法识别]'
+        joined = False
         if prev and not flag and not prev[3] and a < prev[1] and src == 'asr' and prev[2] == 'asr':
-            for i in range(min(18, len(prev[0]), len(txt)), 3, -1):
-                head = txt[:i]
-                if prev[0].endswith(head) and _RE_OVERLAP_SAFE.fullmatch(head) and not _RE_OVERLAP_GUARD.search(head):
-                    txt = txt[i:]
-                    break
+            if (connection is not None and job and blocks and blocks[-1][1]==prev[1]
+                    and b-blocks[-1][0]<=60000 and len(blocks[-1][3])+len(txt)<480):
+                head = _aligned_repeat(connection,job,(prev[4],prev[1],prev[5]),(a,b,txt))
+                if head and len(txt)>len(head) and blocks[-1][3].endswith(head+'。'):
+                    blocks[-1][3] = blocks[-1][3][:-1]
+                    txt = txt[len(head):]
+                    joined = True
+            if not joined:
+                for i in range(min(18, len(prev[0]), len(txt)), 3, -1):
+                    head = txt[:i]
+                    if prev[0].endswith(head) and _RE_OVERLAP_SAFE.fullmatch(head) and not _RE_OVERLAP_GUARD.search(head):
+                        txt = txt[i:]
+                        break
         elif prev and a < prev[1] and src.startswith('sub:') and prev[2].startswith('sub:') and prev[0] == txt and not flag:
             continue
-        prev = (clean(raw), b, src, flag)
+        prev = (clean(raw), b, src, flag, a, original)
         if not txt and not flag:
             continue
         kind = '语音' if src == 'asr' else '字幕'
@@ -612,7 +659,7 @@ def compact(rows) -> str:
             and a - blocks[-1][1] <= 2000 and b - blocks[-1][0] <= 60000 and len(blocks[-1][3]) + len(txt) < 480
         ):
             blocks[-1][1] = max(b, blocks[-1][1])
-            blocks[-1][3] += ' ' + txt
+            blocks[-1][3] += ('' if joined else ' ') + txt
         else:
             blocks.append([a, b, kind, txt, flag])
     return '\n'.join(f'{clock(a)}–{clock(b)} {kind} {text}' + (f' ⚠{flag}' if flag else '') for a, b, kind, text, flag in blocks)
@@ -691,5 +738,5 @@ def read_media(
                 for a, b, src, t, _, f, tries in rows[:limit]
             ]
         else:
-            out['text'] = compact(rows[:limit])
+            out['text'] = compact(rows[:limit],connection=c,job=r[0])
         return audio_local.timing(c, r[0], out) if word_times else out

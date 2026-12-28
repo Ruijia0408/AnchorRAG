@@ -537,10 +537,10 @@ def joined(c, h: str, out: dict, voice: str | None, start: int, end: int, cursor
     if voice and any(x[2] != 'frame' for x in rows):
         evidence = video_align.records(c, job, voice)
         video_align.attach(out, video_align.resolve(c, evidence, voice=voice), rows)
-    return render_rows(rows, out)
+    return render_rows(rows, out, connection=c, job=voice)
 
 
-def render_rows(rows, out: dict) -> dict:
+def render_rows(rows, out: dict, *, connection=None, job=None) -> dict:
     blocks = []
     audio = []
     known: dict[str, int] = {}
@@ -548,7 +548,7 @@ def render_rows(rows, out: dict) -> dict:
 
     def flush():
         if audio:
-            txt = speech.compact(audio)
+            txt = speech.compact(audio,connection=connection,job=job)
             if txt:
                 blocks.append(txt)
             audio.clear()
