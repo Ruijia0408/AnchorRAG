@@ -115,9 +115,27 @@ def match(a: int, b: int, text: str, candidates, vec) -> list:
     return [best[1], best[2] + ('·存疑' if best[3] else '')]
 
 
+def earlier_slide(text, frame, start):
+    """A distant match is a reference to an earlier frame, not proof it stayed visible."""
+    t, body, flag = frame
+    if flag or not 45000 <= start - t <= 180000:
+        return False
+    query, slide = norm(text), norm(body)
+    values = numbers(query)
+    if not values or not values.issubset(numbers(slide)):
+        return False
+    from anchor_qa import quantities
+    measured = quantities(text)
+    if not measured or not measured.issubset(quantities(body)):
+        return False
+    terms = [s for s in anchors(query) & anchors(slide) if not numbers(s)]
+    return len(terms) >= 3
+
+
 def groups(events):
     frames = [(r[0], r[4], r[5]) for r in events if r[2] == 'frame' and r[4] and '无正文' not in r[4] and '输出超长' not in r[4]]
     times = [f[0] for f in frames]
+    all_times = [r[0] for r in events if r[2] == 'frame']
     for a, b, src, _, text, flag, _ in events:
         if src == 'frame' or not text or flag or not frames:
             continue
@@ -126,10 +144,22 @@ def groups(events):
         if l > 0 and (l == r or times[l] > a) and a - times[l - 1] < 45000:
             l -= 1
         cand = frames[l:r]
+        if not cand and l and earlier_slide(text, frames[l-1], a):
+            # Even an unreadable or blank intervening slide breaks continuity.
+            previous = bisect.bisect_right(all_times, a) - 1
+            if previous >= 0 and all_times[previous] == times[l-1]:
+                cand = [frames[l-1]]
         if not cand:
             continue
         sig = hashlib.sha256(json.dumps([REV, a, b, text, cand], ensure_ascii=False).encode('utf-8')).hexdigest()
         yield (a, b, src), sig, text, cand
+
+
+def _link(start, result):
+    t, label = result
+    if start - t >= 45000:
+        label += '·较早画面待核'
+    return [start, t, label]
 
 
 def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
@@ -168,7 +198,7 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
             owner = owners.get(key, key)
             choices = index.setdefault(owner, [])
             if not any(v[1] == result[0] for v in choices):
-                choices.append([key[0], *result])
+                choices.append(_link(key[0], result))
 
     if owners and vec is None:
         needed = set(owners.values()) - index.keys()
@@ -177,7 +207,7 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
                 continue
             row = c.execute('select result from av_match where sig=?', (sig,)).fetchone()
             if row and (old := json.loads(row[0])):
-                index[key] = [[key[0], *old]]
+                index[key] = [_link(key[0], old)]
     return index
 
 

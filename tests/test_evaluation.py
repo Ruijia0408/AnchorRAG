@@ -412,6 +412,22 @@ class MultimodalTests(unittest.TestCase):
         self.assertEqual((spans[0][0],spans[-1][1]),(0,7200000))
         self.assertTrue(all(i<j<k<l and k-j==900 for (i,k),(j,l) in zip(spans,spans[1:])))
 
+    def test_earlier_slide_requires_terms_units_and_continuity(self):
+        import video_align as av
+        slide='激光干涉仪条纹间隔 18 毫米'
+        query='激光干涉仪的条纹间隔为18毫米。'
+        frame=(0,0,'frame',slide,slide,'','')
+        def groups(text, extra=()):
+            speech=(72000,73000,'asr',text,text,'','')
+            return list(av.groups([frame,*extra,speech]))
+        self.assertEqual(len(groups(query)),1)
+        self.assertIn('待核',av._link(72000,[0,'数值'])[2])
+        for bad in ('18厘米','-18毫米','18米','19毫米','18'):
+            self.assertFalse(groups(query.replace('18毫米',bad)))
+        self.assertFalse(groups(query,[(46000,46000,'frame','','[无正文]','','')]))
+        self.assertFalse(av.earlier_slide(query,(0,slide,'存疑'),72000))
+        self.assertFalse(av.earlier_slide(query,(0,slide,''),180001))
+
     def test_duplicate_frames(self):
         import video3
         from PIL import Image,ImageDraw
