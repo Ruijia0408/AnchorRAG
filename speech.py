@@ -420,6 +420,8 @@ def _shifted_prefix(left, right):
         return ''
     for n in range(min(12,len(left)-1,len(right)-1),3,-1):
         head=right[1:n+1]
+        if left.endswith(right[:n+1]+'。'):
+            return ''
         if left.endswith(head+'。') and re.fullmatch(r'[\u4e00-\u9fff]+',head):
             return head
     return ''

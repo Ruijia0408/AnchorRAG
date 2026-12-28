@@ -443,6 +443,7 @@ class MultimodalTests(unittest.TestCase):
         left='实验人员记录环境温度。'
         right='记环境温度和压力。'
         proof=json.dumps(['实验人员记录环境温度和压力。'])
+        self.assertFalse(speech._shifted_prefix('室内只有一台电脑。','只有一台电脑连上网络。'))
         self.assertEqual(speech._confirmed_shift(left,right,proof),'环境温度')
         for bad in ('[]','bad',json.dumps(['环境温度和压力。']),
                     json.dumps(['实验人员记录记环境温度和压力。']),
