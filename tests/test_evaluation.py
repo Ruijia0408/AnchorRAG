@@ -438,6 +438,19 @@ class MultimodalTests(unittest.TestCase):
         for sample in (quiet, tone, noise[:15000], tone + noise*.1):
             self.assertFalse(audio_local.broadband_noise(sample.tobytes()))
 
+    def test_boundary_retry_requires_both_contexts(self):
+        import speech
+        left='实验人员记录环境温度。'
+        right='记环境温度和压力。'
+        proof=json.dumps(['实验人员记录环境温度和压力。'])
+        self.assertEqual(speech._confirmed_shift(left,right,proof),'环境温度')
+        for bad in ('[]','bad',json.dumps(['环境温度和压力。']),
+                    json.dumps(['实验人员记录记环境温度和压力。']),
+                    json.dumps(['实验人员记录环境温度和湿度。'])):
+            self.assertFalse(speech._confirmed_shift(left,right,bad))
+        for protected in ('不','负','五'):
+            self.assertFalse(speech._confirmed_shift(left,protected+right[1:],proof))
+
     def test_overlap_needs_matching_word_times(self):
         import audio_local, speech, sqlite3
         with closing(sqlite3.connect(':memory:')) as c:

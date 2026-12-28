@@ -412,6 +412,44 @@ def stamp(p: Path) -> tuple[int, int, str]:
     return s.st_mtime_ns, s.st_size, side_stamp(p)
 
 
+def _shifted_prefix(left, right):
+    """Candidate ASR window that starts one character before a repeated phrase."""
+    if not left.endswith('。') or not re.match(r'[\u4e00-\u9fff]{5}',right):
+        return ''
+    if right[0] in '不无非未勿没莫别禁仅负正零一二两三四五六七八九十百千万亿':
+        return ''
+    for n in range(min(12,len(left)-1,len(right)-1),3,-1):
+        head=right[1:n+1]
+        if left.endswith(head+'。') and re.fullmatch(r'[\u4e00-\u9fff]+',head):
+            return head
+    return ''
+
+
+def _confirmed_shift(left, right, attempts):
+    if not attempts or attempts=='[]':
+        return ''
+    head=_shifted_prefix(left,right)
+    if not head:
+        return ''
+    try:
+        evidence=json.loads(attempts)
+    except (TypeError, ValueError):
+        return ''
+    if not isinstance(evidence,list) or len(evidence)!=1 or not isinstance(evidence[0],str):
+        return ''
+    def letters(text):
+        return re.sub(r'[，。！？、；\s]', '', text)
+    before=letters(left)[:-len(head)]
+    after=letters(right[len(head)+1:])
+    if len(before)<3 or len(after)<3:
+        return ''
+    ref=letters(evidence[0])
+    span=before[-3:]+head+after[:3]
+    if ref.count(span)==1 and before[-3:]+right[0]+head not in ref:
+        return head
+    return ''
+
+
 def process(c, worker: Worker, item, gate) -> str:
     import catalog
 
@@ -476,6 +514,15 @@ def process(c, worker: Worker, item, gate) -> str:
     track = audio[0]['index'] if audio else None
     chunks = audio_chunks(p, track, todo, done, worker, gate, check)
     from contextlib import closing
+    import qalign
+    boundary_checks = c.execute(
+        "select count(*) from speech_part where job=? and src='asr' and attempts!='[]'", (job,)
+    ).fetchone()[0] if done else 0
+    try:
+        can_align = bool(todo) and qalign.ready()
+    except (OSError, UnicodeError):
+        can_align = False
+    window_numbers = {start: i for i, (start, _) in enumerate(todo, 1)}
     with closing(chunks):
         for a, b, data in chunks:
             (raw, text, flag, tries), (start, end, mode) = audio_local.transcribe(worker, data)
@@ -484,6 +531,25 @@ def process(c, worker: Worker, item, gate) -> str:
             if len(data) / 64 < b - a - 500:
                 flag = f'音轨短于时间区间 {flag}'
             check()
+            if can_align and a and text and not flag and not tries and boundary_checks < 2:
+                left = c.execute(
+                    "select b,clean from speech_part where job=? and src='asr' and a<? and flag='' order by a desc limit 1",
+                    (job, a),
+                ).fetchone()
+                if left and a < left[0] < b and _shifted_prefix(left[1], clean(text)):
+                    boundary_checks += 1
+                    if gate:
+                        gate(p, window_numbers[a], total_todo, window_numbers[a])
+                    try:
+                        centered = pcm(p, track, max(0, a-2800), min(duration, left[0]+2800))
+                        _, retry, issue, _ = worker.ask(centered)
+                        if not issue and retry:
+                            tries = [retry]
+                    except InterruptedError:
+                        raise
+                    except (OSError, ValueError, RuntimeError, sp.SubprocessError):
+                        warnings.append(f'{clock(a)} 分段衔接未复核，已保留原文')
+                    check()
             save(c, job, a, b, 'asr', raw, clean(text), flag, tries)
             if text.strip() and audio_local.broadband_noise(data):
                 mode += '+noise'
@@ -595,13 +661,7 @@ def summary(c, path: str) -> dict:
     }
 
 
-def _aligned_repeat(c, job, prior, current):
-    # Only collapse a punctuation-separated repeat when both windows independently
-    # locate the same characters at the same time. Raw source rows stay intact.
-    a,b,text = prior
-    x,y,body = current
-    if not (a < x < b < y and text.endswith('。')):
-        return ''
+def _common_head(text, body):
     for n in range(min(18,len(text)-1,len(body)),0,-1):
         head = body[:n]
         if not text.endswith(head+'。') or not re.fullmatch(r'[\u4e00-\u9fff]+',head):
@@ -615,11 +675,21 @@ def _aligned_repeat(c, job, prior, current):
                 continue
         elif _RE_OVERLAP_GUARD.search(head):
             continue
-        break
-    else:
+        return head
+    return ''
+
+
+def _aligned_repeat(c, job, prior, current, shift=''):
+    # Only collapse a punctuation-separated repeat when both windows independently
+    # locate the same characters at the same time. Raw source rows stay intact.
+    a,b,text = prior
+    x,y,body = current
+    if not (a < x < b < y and text.endswith('。')):
         return ''
-    if not table_exists(c,'word_time'):
+    head = shift or _common_head(text, body)
+    if not head or not table_exists(c,'word_time'):
         return ''
+    n = len(head)
     def aligned(start,end,s,offset):
         row=c.execute("select sig,items from word_time where job=? and a=? and b=? and state='aligned'",
                       (job,start,end)).fetchone()
@@ -633,7 +703,7 @@ def _aligned_repeat(c, job, prior, current):
         except (ValueError,TypeError):
             return []
     left=aligned(a,b,text,len(text)-1-n)
-    right=aligned(x,y,body,0)
+    right=aligned(x,y,body,int(bool(shift)))
     if len(left)!=n or len(right)!=n:
         return ''
     for i,((j,s,e),(k,t,f)) in enumerate(zip(left,right)):
@@ -645,7 +715,7 @@ def _aligned_repeat(c, job, prior, current):
 def compact(rows, *, connection=None, job=None) -> str:
     blocks = []
     prev = None
-    for a, b, src, raw, txt, flag, _ in rows:
+    for a, b, src, raw, txt, flag, attempts in rows:
         original = txt
         if not txt and not flag:
             continue
@@ -654,17 +724,19 @@ def compact(rows, *, connection=None, job=None) -> str:
         joined = False
         if prev and not flag and not prev[3] and a < prev[1] and src == 'asr' and prev[2] == 'asr':
             if connection is not None and job and blocks and blocks[-1][1]==prev[1]:
-                head = _aligned_repeat(connection,job,(prev[4],prev[1],prev[5]),(a,b,txt))
-                if head and len(txt)>len(head) and blocks[-1][3].endswith(head+'。'):
+                shift = _confirmed_shift(prev[5],txt,attempts)
+                head = _aligned_repeat(connection,job,(prev[4],prev[1],prev[5]),(a,b,txt),shift)
+                consumed = len(head) + int(bool(shift))
+                if head and len(txt)>consumed and blocks[-1][3].endswith(head+'。'):
                     if len(head) < 4:
                         blocks[-1][3] = blocks[-1][3][:-len(head)-1]
                     elif b-blocks[-1][0]<=60000 and len(blocks[-1][3])+len(txt)<480:
                         blocks[-1][3] = blocks[-1][3][:-1]
-                        txt = txt[len(head):]
+                        txt = txt[consumed:]
                     else:
                         # Keep timestamps on both display blocks. A repeated
                         # prefix may be followed by the actual clause separator.
-                        rest = txt[len(head):]
+                        rest = txt[consumed:]
                         if rest.lstrip('，。'):
                             txt = rest.lstrip('，。')
                     joined = True
