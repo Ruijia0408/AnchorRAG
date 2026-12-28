@@ -537,6 +537,19 @@ def full_save(
             source_text = ' '.join(t[4] for t in x['rows'])
         else:
             source_text = extract(p, r['page'])['text']
+        # Compare only with this unit's source, never a generated outline.
+        formula_warning = ''
+        if formulas and source_text and r['route'] != 'media':
+            from anchor_qa import formula_disagreements
+            changes = formula_disagreements(source_text, '\n'.join(formulas))
+            symbols = [x['symbol'] for x in changes
+                       if len(x['indexed']) == 1]
+            reviewed = (is_review and reason.strip() and not doubts.strip()
+                        and '公式写法与本单元原文不同' in json.loads(r['card']).get('doubts', ''))
+            if symbols and not reviewed:
+                formula_warning = '公式写法与本单元原文不同，请核对条件和等价性：' + '、'.join(symbols)
+                if formula_warning not in doubts:
+                    doubts = '\n'.join(filter(None, [doubts, formula_warning]))
         source_text += ' ' + (structure.details(c, r['uid']) or {}).get('body', '')
         if (mathpat.search(source_text) or '数学' in r['why']) and not formulas and not reason.strip():
             raise ValueError('检测到公式或定理，请记录公式或填写无公式原因')
@@ -579,15 +592,17 @@ def full_save(
             'unit': unit,
             'next': 'review' if needs and not is_review else 'done',
             'visually_verified_in_analysis': bool(imaged_in_analysis and done_checked),
+            'formula_warning': formula_warning,
         }
 
 
 def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
-    """每次至多 12 张，字段同 full_save 去掉 job,stage。复核无修改只传 {"unit":1,"accept":true}。逐条提交，返回具体漏项。"""
+    """每次至多 12 张，字段同 full_save 去掉 job,stage。复核无修改只传 {"unit":1,"accept":true}。逐条提交，返回具体漏项。公式差异列在 warnings 和 doubts，核实为等价变形可在复核卡 reason 中说明并清除疑点。"""
     if not 1 <= len(cards) <= 12:
         raise ValueError('一次1至12张卡')
     ok = []
     retry = []
+    warnings = []
     seen = set()
     for entry in cards:
         unit = entry.get('unit') if isinstance(entry, dict) else None
@@ -617,14 +632,16 @@ def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
                     raise ValueError(f'{name} 应为字符串')
             if not isinstance(data.get('portable', False), bool):
                 raise ValueError('portable 应为布尔值')
-            full_save(job, n, stage, **data)
+            saved = full_save(job, n, stage, **data)
+            if saved and saved.get('formula_warning'):
+                warnings.append(dict(unit=n, warning=saved['formula_warning']))
             ok.append(n)
             seen.add(n)
         except (ValueError, TypeError, KeyError) as exc:
             retry.append({'unit': unit, 'error': str(exc)})
         except sqlite3.OperationalError as exc:
             retry.append({'unit': unit, 'error': '数据库写入未确认，请核对任务进度后重试：' + str(exc)[:120]})
-    return {'saved': ok, 'retry': retry}
+    return {'saved': ok, 'retry': retry, 'warnings': warnings}
 
 
 def chapter_save(job: str, first: int, last: int, title: str, body: str) -> dict:

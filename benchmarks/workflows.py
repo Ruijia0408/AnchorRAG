@@ -104,6 +104,51 @@ def main():
     print(json.dumps(checks,ensure_ascii=False))
 
 
+def card_equations():
+    """Explicitly distinguish unresolved transcriptions from an explained rewrite."""
+    out,db=isolated('equations')
+    import library3 as lib
+    folder=db.DOCS/'Equations'
+    folder.mkdir()
+    pairs=[('U=-3.5','U=3.5'),('y=x²','y=x_2'),('P=1/3','P=1/2'),('z=√3','z=√2'),
+           ('v=20','v=20'),('m=a²','m=a^{2}'),('t=−3','t=-3'),('u=1','w=2'),
+           ('x=1/2','x=0.5')]
+    for j,(src,_) in enumerate(pairs):
+        (folder/f'{j}.txt').write_text(f'例题{j}。\n{src}',encoding='utf8')
+    budget()
+    job=lib.full_start('Equations','整理等式')['job']
+    lib.full_prepare(job,amount=12)
+    def status():
+        return lib.full_status(job)['unresolved']['units']
+    def submit(stage,cards):
+        result=lib.save_batch(job,stage,cards)
+        if result['retry']:
+            raise RuntimeError(result['retry'])
+        return [x['unit'] for x in result.get('warnings',[])]
+    lib.full_read(job,1,amount=12)
+    cards=[dict(unit=i,note='核对公式',points=['条件'],formulas=[h],portable=True)
+           for i,(_,h) in enumerate(pairs,1)]
+    cards[0]['formulas'].append('U=-3.5')
+    results=dict(warnings=submit('analysis',cards),draft=status())
+    lib.full_read(job,1,amount=12,stage='review')
+    submit('review',[dict(unit=i,accept=True) for i in range(1,10)])
+    results['accepted']=status()
+    lib.revisit(job,1,4)
+    lib.full_read(job,1,amount=4,stage='review')
+    submit('review',[dict(c,formulas=[pairs[c['unit']-1][0]]) for c in cards[:4]])
+    results['corrected']=status()
+    lib.revisit(job,9,9)
+    lib.full_read(job,9,amount=1,stage='review')
+    submit('review',[dict(cards[-1],reason='已复核，二分之一等于零点五')])
+    results['explained']=status()
+    save(out/'results.json',results)
+    print(results)
+    expected=[1,2,3,4,9]
+    if results!=dict(warnings=expected,draft=expected,accepted=expected,corrected=[9],explained=[]):
+        raise RuntimeError('Unexpected formula review state')
+    save(out/'complete.json',dict(sha=sha(out/'results.json')))
+
+
 def repeated_context():
     """The same follow-up sentence can refer to different preceding conditions."""
     out,db=isolated('continuations')
@@ -268,7 +313,9 @@ def review_search():
 
 if __name__=='__main__':
     import sys
-    if sys.argv[1:]==['--continuations']:
+    if sys.argv[1:]==['--equations']:
+        card_equations()
+    elif sys.argv[1:]==['--continuations']:
         repeated_context()
     elif sys.argv[1:]==['--fields']:
         review_fields()
