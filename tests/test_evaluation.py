@@ -303,3 +303,88 @@ class FormulaAudit(unittest.TestCase):
         self.assertNotEqual(notation('N_0'),notation('N0'))
         self.assertNotEqual(notation('x^20'),notation('x²0'))
         self.assertNotEqual(notation('n!/(k!(n-k)!)!'),notation('n!/(k!(n-k)!)'))
+
+
+class MultimodalTests(unittest.TestCase):
+    def test_formula_check_stays_on_cited_page(self):
+        import anchor_qa as qa
+        page=dict(file='paper.pdf',page=1,source_id='S1')
+        for text,observed,expected in [
+            ('已知y=x²','y=x^{2}','machine_only'),
+            ('y=x²','y=x_2','conflict'),
+            ('y=x²0','y=x^20','conflict'),
+            ('y=x_2','y=x_{2}','machine_only'),
+            ('x + y=1','y=2','machine_only'),
+            ('U=-3.5','U=3.5','conflict'),
+            ('y=√2','y=√3','conflict'),
+            ('a=1/2','a=1/3','conflict'),
+            ('a=1/2','b=1/3','machine_only'),
+            ('a=1/2','','unreadable')]:
+            r=dict(vision=dict(**page,text=observed),warnings=[],evidence={},
+                   hits=[dict(page,page=2,text='y=0'),dict(page,text=text)])
+            qa.check_observation(r)
+            self.assertEqual(r['vision']['verification'],expected)
+            if expected=='conflict':
+                self.assertEqual(r['evidence']['assessment'],'conflict')
+                self.assertTrue(r['warnings'])
+
+    def test_chart_incomplete(self):
+        import anchor_qa as qa
+        for q in ('表中编号4的值','表中编号1、2、4的值'):
+            with self.assertRaises(ValueError):
+                qa.chart_facts(q,'{"labels":[1,2],"values":[12,14]}')
+        for q in ('多系列图表的最大值','表中编号-1与2的差值'):
+            self.assertFalse(qa.chart_query(q))
+
+    def test_region_is_not_a_page_review(self):
+        import io
+        from PIL import Image
+        from unittest.mock import MagicMock
+        import library3 as lib
+        import pages3
+        buf=io.BytesIO()
+        Image.new('RGB',(400,200),'white').save(buf,'PNG')
+        conn=MagicMock()
+        with patch.object(lib,'db',return_value=conn), patch.object(lib,'get_unit',return_value={'page':1}), \
+                patch.object(lib,'source_path',return_value=Path('test.png')) as path, \
+                patch.object(lib,'visual',return_value=True), patch.object(lib.usage3,'record'), \
+                patch.object(pages3,'display',return_value=buf.getvalue()):
+            for bad in ([0,0,1,2],[0,0,0,1],[0,0,True,1],[0,0,float('nan'),1],[]):
+                with self.assertRaises(ValueError):
+                    lib.page_image('test',1,bad)
+            pic=lib.page_image('test',1,[0,0,.5,.5])
+            with Image.open(io.BytesIO(pic.data)) as image:
+                self.assertEqual(image.size,(600,300))
+            self.assertNotIn('update unit',str(conn.mock_calls))
+            path.side_effect=[Path('test.png'),ValueError('changed')]
+            with self.assertRaises(ValueError):
+                lib.page_image('test',1,[0,0,.5,.5])
+
+    def test_audio_sign_and_window(self):
+        import audio_local as a
+        import speech
+        text='测得值，-3.5 mV。'
+        tokens=[(i,i+1,1000+n*100,1100+n*100) for n,i in enumerate([0,1,2,5,7,9,10])]
+        entry=(a.signature(text),tokens)
+        self.assertEqual(a.phrases(text,1000,2000,entry),[(1000,1300,'测得值，'),(1300,1700,'-3.5 mV。')])
+        self.assertEqual(a.phrases(text,1000,1500,entry),[(1000,1500,text)])
+        with self.assertRaises(ValueError):
+            next(speech.windows(0,5000,900))
+        spans=list(speech.windows(0,7200000))
+        self.assertEqual((spans[0][0],spans[-1][1]),(0,7200000))
+        self.assertTrue(all(i<j<k<l and k-j==900 for (i,k),(j,l) in zip(spans,spans[1:])))
+
+    def test_duplicate_frames(self):
+        import video3
+        from PIL import Image,ImageDraw
+        with TemporaryDirectory() as t:
+            p=Path(t)
+            im=Image.new('RGB',(512,288),'white')
+            draw=ImageDraw.Draw(im)
+            draw.rectangle((40,40,200,180),outline='black',width=5)
+            im.save(p/'a.png')
+            draw.line((60,80,102,80),fill='black',width=2)
+            im.save(p/'b.png')
+            events=[(0,'a.png'),(8000,'a.png'),(17000,'b.png'),(24000,'b.png'),(32000,'a.png')]
+            with patch.object(video3,'image_path',side_effect=lambda x:p/x):
+                self.assertEqual(video3.representatives(events),events[::2])

@@ -125,7 +125,15 @@ def phrases(text: str, a: int, b: int, entry) -> list[tuple[int, int, str]]:
         return [(a, b, text)]
     groups = []
     cur = []
+    last_char,last_time=0,a
     for token in entry[1]:
+        # Timings are hints. A stale or out-of-window alignment must not move the citation.
+        if (not isinstance(token,(tuple,list)) or len(token)!=4 or
+                any(type(x) is not int for x in token) or
+                not last_char<=token[0]<token[1]<=len(text) or
+                not last_time<=token[2]<token[3]<=b):
+            return [(a,b,text)]
+        last_char,last_time=token[1],token[3]
         if cur:
             gap = text[cur[-1][1]:token[0]]
             decimal = gap == '.' and text[cur[-1][1] - 1].isdigit() and text[token[0]].isdigit()
@@ -141,7 +149,16 @@ def phrases(text: str, a: int, b: int, entry) -> list[tuple[int, int, str]]:
             groups.append(cur)
     if len(groups) < 2:
         return [(a, b, text)]
-    return [(g[0][2], max(g[0][2] + 1, g[-1][3]), text[g[0][0]:g[-1][1]]) for g in groups]
+    # The aligner omits punctuation and mathematical operators. Partition the
+    # original string without dropping a sign, decimal point or a unit.
+    cuts=[0]
+    for left,right in zip(groups,groups[1:]):
+        end=left[-1][1]
+        gap=text[end:right[0][0]]
+        delimiter=re.match(r'[\s，。；！？,;!?、：:]*',gap)
+        cuts.append(end+delimiter.end())
+    cuts.append(len(text))
+    return [(g[0][2],g[-1][3],text[i:j]) for g,i,j in zip(groups,cuts,cuts[1:])]
 
 
 def backfill(c, gate=None, audio_window=None) -> list[str]:

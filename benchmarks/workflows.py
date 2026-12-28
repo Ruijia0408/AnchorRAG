@@ -60,11 +60,18 @@ def main():
     again=lib.full_start('Demo',goal)
     check('重入任务及进度',again['job']==job and not again['analysis']['pending'])
     check('疑点触发复核',again['review']['pending']>0)
-    pending=again['review']['next']
+    check('恢复时显示疑点',again.get('unresolved')==dict(count=1,units=[1]))
+    lib.full_read(job,1,amount=1,stage='review')
+    accepted=lib.save_batch(job,'review',[dict(unit=1,accept=True)])
+    resumed=lib.full_status(job)
+    check('接受原卡仍保留疑点',not accepted['retry'] and 1 not in resumed['review']['next']
+          and resumed.get('unresolved')==dict(count=1,units=[1]))
+    pending=lib.revisit(job,1,1)['review']['next']
     for n in pending:
         lib.full_read(job,n,amount=1,stage='review')
         lib.save_batch(job,'review',[dict(unit=n,note=facts[n-1],points=[facts[n-1]],chapter='观测')])
     check('复核完成',lib.full_status(job)['review']['pending']==0)
+    check('改卡后疑点清零',lib.full_status(job).get('unresolved')==dict(count=0,units=[]))
     lib.chapter_save(job,1,2,'上篇','雪松和海棠的采样记录')
     check('章节缺口拦截',lib.full_report(job,overview='汇总').get('blocked'))
     lib.chapter_save(job,3,3,'下篇','枫林的校准规则')

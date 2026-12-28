@@ -229,9 +229,201 @@ def main():
     save(out/'complete.json',dict(rows=len(tasks),sha=sha(out/'rows.jsonl')))
 
 
+def plate(kind, nums):
+    from PIL import Image, ImageDraw, ImageFont
+    def font(size):
+        return ImageFont.truetype(str(Path(os.environ['WINDIR'])/'Fonts/cambria.ttc'),size,index=1)
+    image=Image.new('RGB',(2000,1600),'white')
+    d=ImageDraw.Draw(image)
+    for j in range(14):
+        d.text((110,100+85*j),f'Example {j+1}      F(x) = {j+2}x + {2*j+1}       t = {j+3} s',font=font(28),fill='#374652')
+    d.rectangle((1100,850,1580,1220),outline='#175380',width=4)
+    d.text((1120,865),'B',font=font(28),fill='#175380')
+    a,b,c,e=nums
+    def label(x,y,text,size=26):
+        d.text((x,y),str(text),font=font(size),fill='black',anchor='mm')
+    if kind=='math':
+        label(1200,1030,'x',48)
+        label(1225,1050,a,22)
+        label(1225,1010,b,22)
+        label(1270,1030,'+',36)
+        label(1340,1002,c,32)
+        d.line((1295,1030,1385,1030),fill='black',width=3)
+        label(1335,1059,'√',40)
+        label(1356,1059,e,30)
+        d.line((1333,1041,1370,1041),fill='black',width=2)
+        prompt='依次给出 x 的下标、上标、分子、分母根号内的数字。'
+    elif kind=='matrix':
+        for x,sign in [(1230,1),(1430,-1)]:
+            d.line([(x+12*sign,950),(x,950),(x,1110),(x+12*sign,1110)],fill='black',width=3)
+        for j,v in enumerate(nums):
+            label(1280+j%2*100,990+j//2*80,v,32)
+        prompt='把矩阵先从左到右，再从上到下逐行抄录。'
+    elif kind=='circuit':
+        d.line([(1160,1010),(1490,1010),(1490,1130),(1160,1130),(1160,1010)],fill='black',width=3)
+        for j,v in enumerate(nums):
+            x,y=[(1250,1010),(1400,1010),(1250,1130),(1400,1130)][j]
+            d.rectangle((x-45,y-16,x+45,y+16),fill='white',outline='black',width=2)
+            label(x,y,str(v)+'Ω',23)
+        prompt='先上支路、再下支路，各自从左到右读电阻阻值，省略单位。'
+    elif kind=='graph':
+        d.line([(1150,935),(1150,1150),(1510,1150)],fill='black',width=2)
+        points=[(1200+90*j,1140-20*v) for j,v in enumerate(nums)]
+        d.line(points,fill='#1260a0',width=3)
+        for (x,y),v in zip(points,nums):
+            d.ellipse((x-5,y-5,x+5,y+5),fill='black')
+            label(x,y-23,v)
+        prompt='由左到右读折线各顶点标出的纵坐标。'
+    else:
+        d.line([(1210,1120),(1210,975),(1340,975),(1340,1040),(1450,1040),(1450,1120),(1210,1120)],fill='black',width=3)
+        for xy,v in zip([(1170,1048),(1275,944),(1490,1080),(1330,1155)],nums):
+            label(*xy,v)
+        prompt='阶梯零件按左侧高度、顶部水平段、右侧高度、底边全长的顺序读标注尺寸。'
+    return image,prompt
+
+
+def panels():
+    """Score extraction, arithmetic, provenance and caution independently."""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageFont
+    out,db=isolated('panels')
+    import rag, anchor_qa
+    from localvision import Batch, vision_device
+    gpu_check(True)
+    engine=Path(os.environ['BENCH_ENGINE']).resolve(strict=True)
+    db.ENGINE.mkdir()
+    for f in [engine/'llama-server.exe',*engine.glob('*.dll')]:
+        shutil.copyfile(f,db.ENGINE/f.name)
+    if not vision_device():
+        raise RuntimeError('Vulkan unavailable')
+    labels=[10,20,40,70,90]
+    font=ImageFont.truetype('arial.ttf',30)
+    q='图表中编号10与40的差值，最大值与最小值对应的编号？'
+    cases=[[12,24,7,24,13],[-6,11,17,5,-6],[12.5,6.5,15,10,22.5],[19,4,4,23,16]]
+    with Batch(model='4B',cpu=False) as batch,(out/'rows.jsonl').open('x',encoding='utf8') as log:
+        for i,gold in enumerate(cases):
+            budget()
+            temp=gpu_check()
+            im=Image.new('RGB',(960,550),'white')
+            draw=ImageDraw.Draw(im)
+            draw.line((40,340,920,340),'gray',2)
+            points=[(120+175*j,340-11*v) for j,v in enumerate(gold)]
+            if i%2:
+                draw.line(points,'navy',4)
+            for (x,y),label,v in zip(points,labels,gold):
+                if i%2:
+                    draw.ellipse((x-6,y-6,x+6,y+6),'navy')
+                else:
+                    draw.rectangle((x-40,min(y,340),x+40,max(y,340)),'steelblue')
+                draw.text((x,y-24 if v>0 else y+24),str(v),'black',font,anchor='mm')
+                draw.text((x,497),str(label),'black',font,anchor='mm')
+            name=f'panel{i}.png'
+            im.save(db.DOCS/name)
+            page=dict(file=name,page=1,source_id='S1')
+            result=dict(check_page=page,warnings=[],hits=[dict(**page,text='chart')])
+            anchor_qa.inspect_page(q,result,batch,rag)
+            if batch.cpu:
+                raise RuntimeError('GPU fallback')
+            v=result.get('vision',{})
+            c=v.get('chart',{})
+            observed=dict(zip(c.get('labels',[]),c.get('values',[])))
+            digest=hashlib.sha256(rag.lib.display(db.DOCS/name,1,1800)).hexdigest()
+            def ids(op):
+                return [k for k,x in zip(labels,gold) if x==op(gold)]
+            row=dict(file=name,temp=temp,labels=labels,gold=gold,result=result,
+                     reads=sum(observed.get(k)==x for k,x in zip(labels,gold)),
+                     extrema=c.get('max_ids')==ids(max) and c.get('min_ids')==ids(min),
+                     delta=c.get('differences')==[[10,40,abs(gold[0]-gold[2])]],
+                     source=all(v.get(k)==x for k,x in page.items()) and v.get('sha256')==digest,
+                     caution=v.get('verification')=='machine_only')
+            log.write(json.dumps(row)+'\n')
+            log.flush()
+            print(name,row['reads'],row['extrema'],row['delta'],row['source'],row['caution'],flush=True)
+            time.sleep(2)
+    save(out/'complete.json',dict(rows=len(cases),sha=sha(out/'rows.jsonl')))
+
+
+def detail_test():
+    import sys
+    spatial='--spatial' in sys.argv[4:]
+    named='--named' in sys.argv[4:]
+    if named and spatial:
+        raise ValueError('Choose one comparison')
+    count=int(sys.argv[2])
+    start=int(sys.argv[3])
+    if not (1<=count<=4 and 0<=start<=(8 if named else 4)-count):
+        raise ValueError('Invalid range')
+    out,db=isolated('named' if named else 'spatial' if spatial else 'detail')
+    import rag
+    from localvision import Batch, vision_device
+    gpu_check(True)
+    engine=Path(os.environ['BENCH_ENGINE']).resolve(strict=True)
+    db.ENGINE.mkdir()
+    for f in [engine/'llama-server.exe',*engine.glob('*.dll')]:
+        shutil.copyfile(f,db.ENGINE/f.name)
+    if not vision_device():
+        raise RuntimeError('Vulkan unavailable')
+    save(out/'meta.json',dict(start=start,count=count,model='4B',device='Vulkan',spatial=spatial,named=named))
+    with Batch(model='4B',cpu=False) as batch,(out/'rows.jsonl').open('x',encoding='utf8') as log:
+        for i in range(start,start+count):
+            rng=random.Random(28041+i)
+            for kind in ('math','matrix','circuit','graph','drawing'):
+                if (spatial or named) and kind!='math':
+                    continue
+                gold=rng.sample(range(2,10),4)
+                if kind=='drawing':
+                    gold=sorted(gold)
+                    gold=[gold[2],gold[1],gold[0],gold[3]]
+                im,question=plate(kind,gold)
+                name=f'{kind}{i}.png'
+                im.save(db.DOCS/name)
+                row=dict(file=name,group=kind,gold=gold)
+                if spatial:
+                    question='按图形位置抄录，第一项是 x 右上角的数字，第二项是 x 右下角的数字，第三项是分数线上方的数字，第四项是根号内的数字。'
+                arms=('page','detail') if i%2==0 else ('detail','page')
+                if named:
+                    arms=('named',) if i<4 else ('detail','named') if i%2==0 else ('named','detail')
+                for arm in (('detail',) if spatial else arms):
+                    budget()
+                    gpu_check()
+                    region=None if arm=='page' else [.54,.52,.80,.78]
+                    data=rag.original_image(name,1,region=region).data
+                    t=time.perf_counter()
+                    schema=dict(type='object',required=['values'],additionalProperties=False,
+                                properties=dict(values=dict(type='array',minItems=4,maxItems=4,items=dict(type='integer'))))
+                    prompt='只看标为B的方框。'+question+'将四个数字填入values。'
+                    if arm=='named':
+                        keys=['superscript','subscript','numerator','radicand']
+                        schema=dict(type='object',required=keys,additionalProperties=False,
+                                    properties={key:dict(type='integer') for key in keys})
+                        prompt='只看标为B的方框。抄录 x 右上方的上标 superscript、右下方的下标 subscript、分子 numerator 和根号内的数 radicand。'
+                    raw=batch.qwen(data,dict(prompt=prompt,schema=schema,limit=150))
+                    if not raw or batch.cpu:
+                        raise RuntimeError('Inference unavailable or GPU fallback')
+                    try:
+                        answer=json.loads(raw)
+                        got=([answer[keys[j]] for j in (1,0,2,3)] if arm=='named' else answer['values'])
+                        if not isinstance(got,list) or len(got)!=4: raise ValueError
+                    except (ValueError,TypeError,KeyError):
+                        got=[None]*4
+                    if spatial:
+                        row['raw_positions']=got
+                        got=[got[1],got[0],*got[2:]]
+                    row[arm]=dict(got=got,correct=sum(x==y for x,y in zip(gold,got)),seconds=time.perf_counter()-t)
+                    time.sleep(1.5)
+                log.write(json.dumps(row)+'\n')
+                log.flush()
+                print(name,{a:row[a]['correct'] for a in ('page','detail','named') if a in row},flush=True)
+    save(out/'complete.json',dict(rows=count if spatial or named else count*5,sha=sha(out/'rows.jsonl')))
+
+
 if __name__ == '__main__':
     import sys
-    if sys.argv[1:2]==['audit']:
+    if sys.argv[1:2]==['detail']:
+        detail_test()
+    elif sys.argv[1:2]==['panels']:
+        panels()
+    elif sys.argv[1:2]==['audit']:
         audit_formulas(Path(sys.argv[2]),Path(sys.argv[3]))
     else:
         main()

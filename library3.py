@@ -158,12 +158,13 @@ def full_start(scope: str, goal: str, mode: str = 'balanced') -> dict:
 
 
 def full_status(job: str) -> dict:
-    """恢复任务，查看尚缺页、实际传给工具调用方的原文字符数和图片像素。非账单。"""
+    """恢复任务，查看尚缺页、仍有疑点的卡片 unresolved、原文字符数和图片像素。复核完成不代表疑点消除。非账单。"""
     with db() as c:
         m = manifest(c, job)
         data: dict = {'job': job, 'goal': m['goal'], 'mode': m['mode']}
         rows = c.execute(
-            'select n,uid,route,alias,seen,picture,card is not null written,review,checked,reuse from unit where j=? order by n',
+            'select n,uid,route,alias,seen,picture,card is not null written,review,checked,reuse,'
+            ' length(trim(json_extract(card,\'$.doubts\')))>0 uncertain from unit where j=? order by n',
             (job,),
         ).fetchall()
         data.update(
@@ -179,6 +180,9 @@ def full_status(job: str) -> dict:
         ):
             ns = [r['n'] for r in rows if test(r)]
             data[k] = {'pending': len(ns), 'next': ns[:8]}
+        # A reviewed card may still contain explicitly unresolved questions.
+        uncertain = [r['n'] for r in rows if r['uncertain'] and not r['alias']]
+        data['unresolved'] = dict(count=len(uncertain), units=uncertain[:8])
         data['input'] = dict(
             c.execute(
                 'select coalesce(sum(chars),0) characters,coalesce(sum(images),0) images,coalesce(sum(px),0) pixels from meter where j=?',
@@ -423,17 +427,22 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
 
 
 def page_image(job: str, unit: int, region: list[float] | None = None, focus: bool = False, original: bool = False) -> Picture:
-    """整页回查，无裁切。original=true 调高分辨率。"""
+    """整页回查。original=true 调高分辨率，region 可按左上右下比例 0 到 1 放大局部，不替代整页核验。"""
     with db() as c:
         r = get_unit(c, job, unit)
         p = source_path(r)
         if not visual(p):
             raise ValueError('文字段请用 full_read')
-        if region:
-            raise ValueError('仅返回完整页面，请省略 region')
-        data = display(p, r['page'], 3600 if original else 2200)
+        if region is not None:
+            from pages3 import region_image
+            data = region_image(p,r['page'],region)
+            if source_path(r)!=p:
+                raise ValueError('原件已经变化，请重新核对')
+        else:
+            data = display(p, r['page'], 3600 if original else 2200)
         with Image.open(io.BytesIO(data)) as im:
-            c.execute('update unit set picture=case when card is null then 1 else 2 end where j=? and n=?', (job, unit))
+            if region is None:
+                c.execute('update unit set picture=case when card is null then 1 else 2 end where j=? and n=?', (job, unit))
             usage3.record(c, job, image=im)
             c.execute('insert into meter values(?,0,1,?)', (job, im.width * im.height))
         return Picture(data=data, format='png')

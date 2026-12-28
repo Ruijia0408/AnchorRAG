@@ -113,6 +113,8 @@ def timeline(p: Path, info: dict, duration: int):
 
 
 def windows(start: int, end: int, span=24000):
+    if span <= 900:
+        raise ValueError('Window must exceed the 900 ms overlap')
     while start < end:
         stop = min(end, start + span)
         if end - stop < (950 if span == 24000 else 1700):

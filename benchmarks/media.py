@@ -25,13 +25,13 @@ def distance(a, b):
     return row[-1]
 
 
-def audio(folder, model):
+def audio(folder, model, samples=None):
     import win32com.client as com
     voice = com.Dispatch('SAPI.SpVoice')
     voice.Voice = next(v for v in voice.GetVoices() if 'Huihui' in v.GetDescription())
     tasks = []
-    for i in range(25):
-        sentence = topics()[i*4][2]
+    for i in range(25 if samples is None else len(samples)):
+        sentence = topics()[i*4][2] if samples is None else samples[i]
         path = folder / f'speech{i:02}.wav'
         stream = com.Dispatch('SAPI.SpFileStream')
         stream.Format.Type = 18
@@ -43,6 +43,8 @@ def audio(folder, model):
         finally:
             stream.Close()
         tasks.append((path,sentence,'tts'))
+    if samples is not None:
+        return tasks
     tests = model/'test_wavs'
     if (tests/'transcript.txt').is_file():
         for line in (tests/'transcript.txt').read_text('utf-8-sig').splitlines():
@@ -143,5 +145,55 @@ def measure(out, tasks, movie, model):
     print(meta['states'],len(rows),round(wall,1),flush=True)
 
 
+def mixed(count):
+    """Isolated speech and timestamp checks. Keep the raw alignment for paired replay."""
+    examples=[
+        '电压为负三点五毫伏，请检查电流方向。',
+        '使用 Python 读取 CSV 文件，然后计算平均值。',
+        '先检查 CPU 温度，再观察 GPU 的使用率。',
+        '电路中有两个电阻，分别是十欧姆和二十欧姆。',
+        '在 Excel 里面输入数据，然后导出 PDF 文件。',
+        '采样频率为四十八千赫兹，信噪比是二十分贝。',
+    ]
+    if count not in (2,4):
+        raise ValueError('Use a pilot of two or a separate batch of four')
+    out,db=isolated('mixed')
+    if os.environ.get('BENCH_ASR'):
+        os.environ['LOCALRAG_ASR_PYTHON']=str(Path(os.environ['BENCH_ASR']).resolve(strict=True))
+    save(db.BACKGROUND/'asr-runtime.json',dict(provider='cpu',threads=2))
+    save(db.BACKGROUND/'asr.json',dict(model='0.6B',threads=2))
+    import catalog,media_v1,speech,audio_local
+    folder=db.DOCS/'Eval'
+    folder.mkdir()
+    tasks=audio(folder,None,examples[:2] if count==2 else examples[2:])
+    budget()
+    with catalog.connection() as c:
+        media_v1.refresh(c)
+        start=time.perf_counter()
+        warnings=speech.batch(c,gate=lambda *args:budget())
+        save(out/'meta.json',dict(warnings=warnings,seconds=time.perf_counter()-start))
+        rows=[]
+        for path,text,_ in tasks:
+            parts=[]
+            for a,b,clean,sig,items in c.execute("""
+                select s.a,s.b,s.clean,w.sig,w.items from speech_link l
+                join speech_part s using(job) left join word_time w using(job,a,b)
+                where l.path=? and s.src='asr' order by s.a""",(str(path),)):
+                entry=(sig,json.loads(items)) if items else None
+                parts.append(dict(a=a,b=b,text=clean,entry=entry,phrases=audio_local.phrases(clean,a,b,entry)))
+            hypothesis=''.join(p['text'] for p in parts)
+            rows.append(dict(file=path.name,reference=text,hypothesis=hypothesis,parts=parts,
+                             errors=distance(cleaned(text),cleaned(hypothesis)),chars=len(cleaned(text))))
+            print(path.name,hypothesis,len(parts),flush=True)
+        save(out/'mixed.json',rows)
+        if warnings or not all(r['parts'] and all(p['entry'] and p['entry'][1] for p in r['parts']) for r in rows):
+            raise RuntimeError('Incomplete transcription, see meta.json')
+        save(out/'complete.json',dict(rows=count,sha=sha(out/'mixed.json')))
+
+
 if __name__=='__main__':
-    main()
+    import sys
+    if sys.argv[1:2]==['mixed']:
+        mixed(int(sys.argv[2]))
+    else:
+        main()

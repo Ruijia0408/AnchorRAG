@@ -348,7 +348,13 @@ def representatives(events):
     last = None
     begin = 0
     kernel = np.ones((3, 3), np.uint8)
+    previous_frame = None
     for t, f in events:
+        # Frame identifiers are content hashes. Only collapse consecutive
+        # identical frames; keep a return to the slide after any change.
+        if f == previous_frame and chosen and chosen[-1][1] == f:
+            continue
+        previous_frame = f
         im = cv2.imdecode(np.frombuffer(image_path(f).read_bytes(), np.uint8), cv2.IMREAD_COLOR)
         m = cv2.resize(im, (512, 288), interpolation=cv2.INTER_AREA)
         std_max = m.std(axis=(0, 1)).max()

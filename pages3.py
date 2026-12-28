@@ -169,6 +169,27 @@ def display(path: Path, page_no: int, edge: int = 2000) -> bytes:
     return render(as_visual(path), page_no, edge)
 
 
+def region_image(path: Path, page: int, region: list[float]) -> bytes:
+    """Read a bounded detail from a high-resolution render. Never marks the page as reviewed."""
+    import io
+    import math
+    from PIL import Image
+    if (not isinstance(region,(tuple,list)) or len(region)!=4 or
+            any(type(x) not in (int,float) or not math.isfinite(x) or not 0<=x<=1 for x in region)):
+        raise ValueError('区域应为左、上、右、下四个 0 到 1 的坐标')
+    left,top,right,bottom=region
+    if right-left<0.005 or bottom-top<0.005:
+        raise ValueError('区域过小或坐标顺序错误')
+    with Image.open(io.BytesIO(display(path,page,3600))) as im:
+        w,h=im.size
+        piece=im.crop((int(left*w),int(top*h),math.ceil(right*w),math.ceil(bottom*h)))
+        factor=min(3.,1400/max(piece.size))
+        piece=piece.resize(tuple(max(1,round(x*factor)) for x in piece.size),Image.Resampling.LANCZOS)
+        buf=io.BytesIO()
+        piece.save(buf,format='PNG')
+        return buf.getvalue()
+
+
 def _has_diagram(page) -> bool:
     """Distinguish real vector diagrams/curves from ordinary rules, borders, callout boxes and table lines."""
     area = max(1.0, page.rect.get_area())

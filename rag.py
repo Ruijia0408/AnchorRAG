@@ -664,8 +664,8 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
         return response
 
 
-def original_image(file: str, page: int) -> lib.Picture:
-    """日常问答需要看图时按搜索结果的相对文件名和页码取图。"""
+def original_image(file: str, page: int, region: list[float] | None = None) -> lib.Picture:
+    """日常问答需要看图时按搜索结果的相对文件名和页码取图。region 可选，按左上右下比例 0 到 1 放大局部。局部不计整页核验。"""
     p = (docs / file).resolve()
     if (
         not p.is_relative_to(docs.resolve())
@@ -676,6 +676,12 @@ def original_image(file: str, page: int) -> lib.Picture:
     ):
         raise ValueError('不支持的页面')
     h = lib.key(p)
+    if region is not None:
+        import pages3
+        data=pages3.region_image(p,page,region)
+        if lib.key(p)!=h:
+            raise ValueError('原件已经变化，请重新检索')
+        return lib.Picture(data=data,format='png')
     picture = lib.Picture(data=lib.display(p, page, 2200), format='png')
     lib.visual_cache.viewed(p, page, h)
     return picture
