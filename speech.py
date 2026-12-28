@@ -485,6 +485,8 @@ def process(c, worker: Worker, item, gate) -> str:
                 flag = f'音轨短于时间区间 {flag}'
             check()
             save(c, job, a, b, 'asr', raw, clean(text), flag, tries)
+            if text.strip() and audio_local.broadband_noise(data):
+                mode += '+noise'
             c.execute('insert or replace into vad_span values(?,?,?,?,?,?)', (job, a, b, a + start // 16, min(b, a + end // 16), mode))
             c.commit()
             if text.strip() and not flag and len(data) >= 16000:
@@ -495,6 +497,12 @@ def process(c, worker: Worker, item, gate) -> str:
     count, risks = c.execute("select sum(clean!=''),sum(flag!='') from speech_part where job=?", (job,)).fetchone()
     if risks:
         warnings.append(f'{risks} 段需留意')
+    noisy = c.execute(
+        "select a from vad_span where job=? and mode like '%+noise' order by a limit 4", (job,)
+    ).fetchall()
+    if noisy:
+        where = '、'.join(clock(row[0]) for row in noisy[:3])
+        warnings.append(f'{where}{" 等" if len(noisy)>3 else ""} 附近可能有较强底噪，请核对原音中的术语、缩写与数字')
     if not count and audio:
         warnings.append('未检测到可用语音')
     result = 'risk' if risks else 'done' if count else 'silent'

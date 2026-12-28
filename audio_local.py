@@ -74,6 +74,22 @@ def bounds(raw: bytes) -> tuple[int, int, str]:
         return 0, len(x), 'fallback'
 
 
+def broadband_noise(raw: bytes) -> bool:
+    """Conservative warning only; never filter samples or change word times."""
+    x = np.frombuffer(raw, dtype='<f4')
+    if len(x) < 32000:
+        return False
+    frames = x[:len(x)//512*512].reshape(-1, 512)
+    power = np.mean(frames * frames, axis=1)
+    floor = np.percentile(power, 15)
+    if floor < max(1e-6, 0.16 * np.mean(power)):
+        return False
+    # Broadband noise persists even in the quieter frames, unlike a sustained tone.
+    quiet = power <= floor
+    diff = np.diff(frames[quiet], axis=1)
+    return bool(np.median(np.mean(diff * diff, axis=1) / np.maximum(power[quiet], 1e-12)) >= 1.2)
+
+
 def transcribe(worker, raw: bytes):
     start, end, mode = bounds(raw)
     if mode in ('quiet', 'digital'):

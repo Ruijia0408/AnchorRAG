@@ -428,6 +428,16 @@ class MultimodalTests(unittest.TestCase):
         self.assertFalse(av.earlier_slide(query,(0,slide,'存疑'),72000))
         self.assertFalse(av.earlier_slide(query,(0,slide,''),180001))
 
+    def test_broadband_noise_warning(self):
+        import audio_local
+        import numpy as np
+        noise = np.random.default_rng(42).normal(0,.02,64000).astype('<f4')
+        tone = (.1*np.sin(np.arange(64000)*.25)).astype('<f4')
+        quiet = np.zeros_like(noise)
+        self.assertTrue(audio_local.broadband_noise(noise.tobytes()))
+        for sample in (quiet, tone, noise[:15000], tone + noise*.1):
+            self.assertFalse(audio_local.broadband_noise(sample.tobytes()))
+
     def test_overlap_needs_matching_word_times(self):
         import audio_local, speech, sqlite3
         with closing(sqlite3.connect(':memory:')) as c:
