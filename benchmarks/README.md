@@ -96,3 +96,11 @@ Set-Location $src
 准备好上述隔离模型、源码和结果目录后，在机器空闲时运行 `python -X utf8 benchmarks/run.py course --focus fusion --sample 5`。首次只测 5 道开发组情境题，检查资源与错误后再按 `--offset 5 --sample 5` 分批继续。固定顺序共 80 道，留出组不参与选型。每批单独建隔离索引，已完成批次不用重跑。
 
 同一批正文比较现有固定加权和 RRF 的前 12 个候选，再测两者候选并集。RRF 把向量名次和正分关键词名次分别按 1/(60+名次) 求和。每个问题对相同文本只重排一次。rows.jsonl 中 arms 的 fixed、rrf、union 分别记录候选覆盖、候选数量、重排后前五和命中指标。实验复用算分，不能用它推断三条路径的独立耗时。保留真实 search 对照，实验结果不会自行改变检索策略。
+
+## 第三阶段检索验收
+
+在相同的隔离环境中使用 `benchmarks/run.py course --focus semantic --offset 0 --sample 5` 开始短批次测试。semantic 和 transfer 分别有 50 个新题，前者改写概念描述，后者改换应用场景。application、literal 和 formula 各有 100 个原题。后续小批量递增 offset，覆盖范围不可重叠。模型与语料保持一致，记录低负载时实际搜索的结果。verified 表示该来源编号存在、文件存在且分块正文和索引中对应页完全相同。
+
+使用 `benchmarks/report.py quality manifest.json report-dir` 对照。清单是 JSON 对象，baseline 指向完整原版课程批次。fusion 指向开发组的全部 80 题，application 指向新版 100 题，semantic_base、semantic、transfer_base、transfer 分别指向改写和换场景两组的原版及新版 50 题。除 baseline 外，各字段均为批次目录的绝对路径数组。模型哈希、分组数量和题目不一致时停止汇总。比较需要保留各批次合成数据库，报告额外使用生成器中的文字核对每个文件与页码。
+
+`benchmarks/workflows.py --context` 单独测试同名跨课程干扰、章节、相邻解答和数值单位。每次只返回一个主命中，邻页独立计分。原版对照采用相同的评测脚本和旧应用模块。该测试使用 6 份三页合成 PDF 和 12 个数值记录，不能推断大型课件的整体表现。

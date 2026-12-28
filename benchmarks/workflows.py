@@ -97,5 +97,75 @@ def main():
     print(json.dumps(checks,ensure_ascii=False))
 
 
+def context_probes():
+    """Scoped synthetic handouts with titles, worked examples and numeric distractors."""
+    import time
+    import pymupdf as pdf
+    from pathlib import Path
+    from run import sha
+    out,db = isolated('context')
+    import rag
+    scope = db.DOCS/'ClassA'
+    other = db.DOCS/'ClassB'
+    scope.mkdir()
+    other.mkdir()
+    problems = [
+        ('函数逼近','拉格朗日余项','截断误差的上界','在区间内取高阶导数绝对值的最大值'),
+        ('电路分析','节点电压','未知电势的计算','对参考点之外的每个节点列电流方程'),
+        ('光学测量','干涉条纹','暗纹位置的推导','光程差取半波长的奇数倍'),
+        ('随机过程','转移矩阵','多步转移的计算','将一步矩阵连乘相应次数'),
+        ('离散结构','最小生成树','选边次序的证明','跨越割的最轻边可被安全选取'),
+        ('工程力学','悬臂梁','端点挠度的计算','两次积分再代入固定端边界条件')]
+    tasks=[]
+    for i,(title,subject,step,solution) in enumerate(problems):
+        path=scope/f'unit{i}.pdf'
+        with pdf.open() as doc:
+            for line in (f'第{i+1}章 {title}',f'例题 {subject}。请给出{step}过程。',f'解答。{solution}。'):
+                doc.new_page().insert_text((36,80),line,fontname='china-s',fontsize=14)
+            doc.save(path)
+        (other/f'{i}.txt').write_text(f'{subject}例题的答案仅用于另一个课程。',encoding='utf8')
+        tasks.append(dict(group='context',query=f'{subject}例题的章节标题和下一页解答是什么？',
+                          expected=path.name, page=2, header=title, solution=solution))
+    units=[('MHz','兆赫'),('kHz','千赫'),('mV','毫伏'),('ms','毫秒'),('kPa','千帕'),('mA','毫安')]
+    for i,(unit,alias) in enumerate(units):
+        for number in (12,120):
+            path=scope/f'cal{i}_{number}.txt'
+            path.write_text(f'测试台校验记录，基准为 {number} {unit}，端口代号为 Q{i}X{number}。',encoding='utf8')
+            tasks.append(dict(group='units',query=f'基准是{number}{alias}的端口代号是什么？',
+                              expected=path.name,page=1))
+    save(out/'cases.json',tasks)
+    save(out/'meta.json',dict(models={p:sha(db.MODELS/p) for p in ('rank.onnx','bge.onnx')},
+                              sources={p.name:sha(p) for p in db.ROOT.glob('*.py')}))
+    budget()
+    with db.open_db() as conn:
+        if rag.sync(conn):
+            raise RuntimeError('Fixture indexing warning')
+    with (out/'rows.jsonl').open('x',encoding='utf8') as f:
+        for item in tasks:
+            budget()
+            start=time.perf_counter()
+            res=rag.search(item['query'],scope='ClassA',limit=1,check_image=False)
+            hits=res['hits']
+            context=res.get('context',[])
+            hits=[dict(h,file=Path(h['file']).as_posix()) for h in hits]
+            context=[dict(h,file=Path(h['file']).as_posix()) for h in context]
+            top=bool(hits and hits[0]['file']=='ClassA/'+item['expected'] and hits[0]['page']==item['page'])
+            row=dict(**item,top=top,seconds=time.perf_counter()-start,
+                     scoped=all(h['file'].startswith('ClassA/') for h in hits+context),
+                     results=[(h['file'],h['page']) for h in hits+context])
+            if item['group']=='context':
+                for field,page in [('header',1),('solution',3)]:
+                    row[field+'_found']=any(h['file']=='ClassA/'+item['expected'] and h['page']==page and
+                                              item[field] in h['text'] and h.get('source_id') for h in context)
+            f.write(json.dumps(row,ensure_ascii=False)+'\n')
+            f.flush()
+            print(item['expected'],top,flush=True)
+    save(out/'complete.json',dict(rows=len(tasks),sha=sha(out/'rows.jsonl')))
+
+
 if __name__=='__main__':
-    main()
+    import sys
+    if sys.argv[1:]==['--context']:
+        context_probes()
+    else:
+        main()

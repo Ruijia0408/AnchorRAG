@@ -363,7 +363,7 @@ def _sync(db: sqlite3.Connection, gate) -> list[str]:
 
 
 def search(query: str, limit: int = 5, scope: str = '', text_only: bool = False, check_image: bool = True, batch_rank: bool = False, refresh: bool = False) -> dict:
-    """单课程问答，默认保留结构与笔记。仅需正文时 text_only=true 跳过结构和笔记，纯图片库请保留默认。evidence.status 为 needs_review 时，表示正文证据不足需复查，unverified 也不代表答案已核实。图表公式默认回看一张候选原图，可传 check_image=false 关闭。默认检测指定范围的资料变化，refresh=true 强制全库同步。batch_rank 为实验选项。用 source_id 对应原文件和页码，vision 和 structures 为机器观察。"""
+    """单课程问答，默认保留结构与笔记。仅需正文时 text_only=true 跳过结构和笔记，纯图片库请保留默认。evidence.status 为 needs_review 时，表示正文证据不足需复查，unverified 也不代表答案已核实。图表公式默认回看一张候选原图，可传 check_image=false 关闭。默认检测指定范围的资料变化，refresh=true 强制全库同步。batch_rank 为实验选项。context 为同一文件首条命中的相邻页，需独立核对和引用。用 source_id 对应原文件和页码，vision 和 structures 为机器观察。"""
     import anchor_qa
     result = search_index(query, limit, refresh=True if refresh else None, scope=scope, text_only=text_only, enhance=True, batch_rank=batch_rank)
     if check_image and result.get('check_page'):
@@ -509,6 +509,11 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                 exact = phrase_rank.literal_indices(q, rows)
                 locations.extend(phrase_rank.locations(db, rows, exact, 'origin', docs, key))
                 candidates = phrase_rank.include(order, list(order[:max(12, limit * 2)]), exact)
+                quantities = anchor_qa.quantities(q) if enhance and not exact else set()
+                measured = set()
+                if quantities:
+                    measured = {i for i, row in enumerate(rows) if quantities <= anchor_qa.quantities(row[1])}
+                    candidates = phrase_rank.include(order,candidates,measured)
                 try:
                     mark('recall')
                     scores = None
@@ -520,14 +525,17 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                     if scores is None:
                         scores = [_score(q, rows[i][1]) for i in candidates]
                     ranked = sorted(candidates, key=dict(zip(candidates,scores)).get, reverse=True)
+                    if enhance and not exact:
+                        ranked = anchor_qa.balance_tail(q, ranked, dense, lex, limit)
                     result['ranking'] = 'BGE-M3 + BM25 + BGE-reranker-v2-m3'
                 except Exception as exc:
                     warnings.append(f'重排序不可用 {exc}')
                     ranked = candidates
 
                 mark('rerank')
-                ranked = phrase_rank.prioritize(ranked, exact)
+                ranked = phrase_rank.prioritize(ranked, exact or measured)
             if enhance:
+                ranked = anchor_qa.distinct_pages(ranked,rows)
                 ranked, trace = anchor_qa.select(q, ranked, rows, bm25, terms, limit)
                 if trace:
                     result['selection'] = trace
@@ -629,8 +637,13 @@ def search_index(query: str, limit: int = 5, refresh: bool | None = False, scope
                 if not any(compact(body).endswith(hc) for hc in hit_compacts)
             ]
 
+        if enhance and not text_only and anchor_qa.CONTEXT_REQUEST.search(q):
+            adjacent = anchor_qa.nearby(db, docs, folder, result['hits'], key)
+            if adjacent:
+                result['context'] = adjacent
+                result['context_note'] = '仅为首条命中的同文件邻页。核对章节与推导是否连续，按实际页码引用。'
         review_pages = {}
-        for section in ('hits', 'structures', 'knowledge'):
+        for section in ('hits', 'structures', 'knowledge', 'context'):
             for hit in result.get(section, []):
                 dec = policy.lookup(db, docs / hit['file'], hit['page'])
                 hit['basis'] = dec['basis']

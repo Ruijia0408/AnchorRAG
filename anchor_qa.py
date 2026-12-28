@@ -42,6 +42,54 @@ def interleave(groups):
     return list(dict.fromkeys(i for row in zip_longest(*groups) for i in row if i is not None))
 
 
+# Match the same written magnitude and physical unit, without implicit conversion.
+_UNITS = {
+    '赫兹':'Hz', '赫':'Hz', '千赫兹':'kHz', '千赫':'kHz', '兆赫兹':'MHz', '兆赫':'MHz',
+    '吉赫兹':'GHz', '吉赫':'GHz', '伏特':'V', '伏':'V', '毫伏':'mV', '千伏':'kV',
+    '安培':'A', '安':'A', '毫安':'mA', '微安':'μA', '毫秒':'ms', '微秒':'μs',
+    '纳秒':'ns', '秒':'s', '欧姆':'Ω', '千欧':'kΩ', '千欧姆':'kΩ', '兆欧':'MΩ',
+    '帕斯卡':'Pa', '千帕':'kPa', '兆帕':'MPa', '瓦特':'W', '千瓦':'kW', '毫瓦':'mW',
+    '纳米':'nm', '毫米':'mm', '厘米':'cm', '千米':'km', '千克':'kg', '毫克':'mg',
+    '微法':'μF', '纳法':'nF', '皮法':'pF', '毫亨':'mH', '微亨':'μH'}
+_QUANTITY = re.compile(
+    r'(?<![0-9A-Za-z_.+−-])([+-]?\d+(?:\.\d+)?)\s*('+
+    '|'.join(sorted(set(_UNITS).union(_UNITS.values()),key=len,reverse=True))+
+    r')(?![A-Za-z0-9_/²³·])')
+
+
+def quantities(text):
+    return {(n,_UNITS.get(u,u)) for n,u in _QUANTITY.findall(text.replace('µ','μ').replace('−','-'))}
+
+
+def distinct_pages(ranked, rows):
+    """Defer layout copies. Keep case, mathematical symbols, numbers and source references."""
+    seen = set()
+    unique, later = [], []
+    for i in ranked:
+        text = rows[i][1].strip()
+        key = re.sub(r'(?m)^[ \t]*第\s*\d+\s*页[ \t]*$', '', text)
+        key = re.sub(r'\s+', ' ', key).strip()
+        (later if len(key)>=24 and key in seen else unique).append(i)
+        seen.add(key)
+    return unique+later
+
+
+def balance_tail(q, ranked, dense, lexical, limit):
+    """For natural-language questions, preserve the first two cross-encoder hits."""
+    if (limit < 3 or len(ranked) <= 2 or anchors(q) or not re.search(r'[?？]',q)
+            or re.search(r'[=≠≤≥∫]|原文|原句|逐字|精确匹配',q)):
+        return ranked
+    dense_rank = {i:n for n,i in enumerate(sorted(ranked,key=lambda i:-dense[i]))}
+    lexical_best = max(lexical[i] for i in ranked)
+    def priority(item):
+        rank,i = item
+        # Retain high-relevance keyword results even if the dense rank is weak.
+        protected = rank<limit and lexical_best>0 and lexical[i]==lexical_best
+        return 3*rank + 2*(0 if protected else dense_rank[i])
+    tail = sorted(enumerate(ranked[2:],2),key=priority)
+    return list(ranked[:2])+[i for _,i in tail]
+
+
 def select(q, ranked, rows, bm, terms, limit):
     """Protect a broad overview and fill missing quoted concepts without increasing K."""
     import numpy as np
@@ -271,8 +319,52 @@ def inspect_page(q,result,batch,rag):
     finally:
         result['vision_ms']=(time.perf_counter()-start)*1000
 
+CONTEXT_REQUEST = re.compile(
+    r'前一页|后一页|上一页|下一页|上下页|相邻页|跨页|章节|章标题|例题|解答|题干|推导|续上|接上')
+
+
+def nearby(db, docs, scope, hits, key):
+    """Bounded context, same indexed revision and file as the primary hit."""
+    if not hits:
+        return []
+    first = hits[0]
+    path = docs / first['file']
+    try:
+        if not path.resolve(strict=True).is_relative_to(scope):
+            return []
+        digest = key(path)
+        page = first['page']
+        part = first['part']
+        current = db.execute(
+            'select 1 from origin join vec using(id) where path=? and h=? and page=? and part=? and body=?',
+            (str(path),digest,page,part,first['text'])).fetchone()
+        if not current:
+            return []
+        seen = {(h['file'],h['page'],h['part']) for h in hits}
+        result = []
+        # At most one boundary block on each side. Never splice two pages into one citation.
+        for direction,order in [(-1,'desc'),(1,'asc')]:
+            adjacent = page+direction
+            if adjacent<1:
+                continue
+            row = db.execute(
+                'select part,body from origin join vec using(id) where path=? and h=? and page=? '
+                'order by part '+order+' limit 1',(str(path),digest,adjacent)).fetchone()
+            if not row or (first['file'],adjacent,row[0]) in seen:
+                continue
+            result.append(dict(file=first['file'],page=adjacent,part=row[0],text=row[1],
+                               source_id='C'+str(len(result)+1),relative_to='S1'))
+        if path.resolve(strict=True).is_relative_to(scope) and key(path)==digest:
+            return result
+    except OSError:
+        pass
+    return []
+
+
 def messages(query,result):
     pieces=[f"[{h['source_id']}] {h['file']} 第{h['page']}页\n{h['text']}" for h in result['hits']]
+    for h in result.get('context', []):
+        pieces.append(f"[{h['source_id']}] {h['file']} 第{h['page']}页 邻页，需核实关联\n{h['text']}")
     if v:=result.get('vision'):
         pieces.append(f"[{v['source_id']}] {v['file']} 第{v['page']}页 原图机器观察：{v['text']}")
     return [dict(role='system',content=result.get('answer_guide',GUIDE)),dict(role='user',content='\n\n'.join(pieces)+'\n问题：'+query)]

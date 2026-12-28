@@ -212,3 +212,57 @@ class FusionTests(unittest.TestCase):
             self.assertEqual(arms['rrf']['scores']['hit1'],1)
             self.assertEqual(score.call_count,arms['union']['pool_size'])
             self.assertTrue((root/'complete.json').is_file())
+
+
+class RetrievalQuality(unittest.TestCase):
+    def test_rank_guards(self):
+        import anchor_qa as qa
+        ranked=list(range(7))
+        dense=[.1,.2,.4,.5,.3,.9,.8]
+        lex=[0,0,0,0,1,0,0]
+        for q in ('定位原文？','U=IR？','普通词条','“电压”的解释？'):
+            self.assertEqual(qa.balance_tail(q,ranked,dense,lex,5),ranked)
+        actual=qa.balance_tail('如何改变读数？',ranked,dense,lex,5)
+        self.assertEqual(actual[:2],[0,1])
+        self.assertIn(4,actual[:5])
+        self.assertEqual(sorted(actual),ranked)
+
+    def test_independent_question_ids(self):
+        cards=[run.case(f'application-{i:03}','application','q',[str(i)]) for i in range(100)]
+        rows=course.independent_probes(cards,'semantic')+course.independent_probes(cards,'transfer')
+        self.assertEqual({c['gold'][0] for c in rows},{str(i) for i in range(100)})
+        self.assertEqual(len({c['query'] for c in rows}),100)
+
+    def test_unit_boundaries(self):
+        from anchor_qa import quantities
+        self.assertEqual(quantities('信号频率12兆赫兹，电压0.5毫伏'),{('12','MHz'),('0.5','mV')})
+        self.assertEqual(quantities('12 MHz'),quantities('12兆赫'))
+        self.assertEqual(quantities('−12毫安'),{('-12','mA')})
+        for other in ['120MHz','12mHz','0.12MHz','12MHz/s','-12MHz','12kHz','12MHz2']:
+            self.assertFalse(quantities('12MHz') & quantities(other))
+        self.assertFalse(quantities('12毫秒') & quantities('12秒'))
+
+    def test_repetitions(self):
+        from anchor_qa import distinct_pages
+        text='工作温度不超过三十摄氏度。额定电流必须严格低于指定安全值。'
+        rows=[(i,t,None) for i,t in enumerate([text,text+'\n第 3 页',text.replace('不',''),text+'1'])]
+        self.assertEqual(distinct_pages(range(4),rows),[0,2,3,1])
+
+    def test_neighbor_revision_scope_and_overlap(self):
+        from anchor_qa import nearby
+        import sqlite3
+        with TemporaryDirectory() as temp,sqlite3.connect(':memory:') as db:
+            root=Path(temp)
+            path=root/'book.pdf'
+            path.touch()
+            db.executescript('create table origin(path,h,page,part,id);create table vec(id,body);')
+            for n in range(1,4):
+                db.execute('insert into origin values(?,?,?,?,?)',(str(path),'revision',n,1,n))
+                db.execute('insert into vec values(?,?)',(n,str(n)))
+            hits=[dict(file='book.pdf',page=2,part=1,text='2')]
+            key=lambda _: 'revision'
+            self.assertEqual([p['page'] for p in nearby(db,root,root,hits,key)],[1,3])
+            self.assertEqual(nearby(db,root,root/'other',hits,key),[])
+            self.assertEqual(nearby(db,root,root,hits,lambda _: 'changed'),[])
+            hits.append(dict(file='book.pdf',page=3,part=1,text='3'))
+            self.assertEqual([p['page'] for p in nearby(db,root,root,hits,key)],[1])

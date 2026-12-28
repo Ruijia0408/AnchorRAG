@@ -162,7 +162,9 @@ def fusion_probe(out, db, rag, cases):
         for c in cases:
             budget()
             q = c['query']
-            pools = fusion_pools(matrix @ rag._query_vector(q),bm.get_scores(rag.terms(q)))
+            dense = matrix @ rag._query_vector(q)
+            lexical = bm.get_scores(rag.terms(q))
+            pools = fusion_pools(dense, lexical)
             scores = {}
             for pos,i in enumerate(pools['union']):
                 if pos%4==0:
@@ -173,7 +175,8 @@ def fusion_probe(out, db, rag, cases):
                 ranked = [refs[i] for i in sorted(indices,key=scores.get,reverse=True)]
                 results[name] = dict(pool_size=len(indices),recalled=c['gold'][0] in ranked,
                                      ranked=ranked[:5],scores=metrics(c['gold'],ranked))
-            log.write(json.dumps(dict(**c,arms=results),ensure_ascii=False)+'\n')
+            trace = [[refs[i],float(dense[i]),float(lexical[i]),scores.get(i)] for i in range(len(rows))]
+            log.write(json.dumps(dict(**c,arms=results,candidates=trace),ensure_ascii=False)+'\n')
             log.flush()
             print(c['id'], {k:v['scores']['hit5'] for k,v in results.items()},flush=True)
     save(out/'complete.json',dict(rows=len(cases),sha=sha(out/'rows.jsonl')))
@@ -185,7 +188,7 @@ def main():
     ap.add_argument('suite', choices=['cmrc','course'])
     ap.add_argument('--cmrc', type=Path)
     ap.add_argument('--batch', action='store_true')
-    ap.add_argument('--focus',choices=['pairs','evidence','contrast','fusion'])
+    ap.add_argument('--focus',choices=['pairs','evidence','contrast','fusion','semantic','transfer','application','literal','formula'])
     ap.add_argument('--sample',type=int,default=5,help='Number of development queries for fusion')
     ap.add_argument('--offset',type=int,default=0,help='Skip completed fusion queries')
     args = ap.parse_args()
@@ -217,6 +220,15 @@ def main():
     elif args.focus=='fusion':
         dev=[c for c in cases if c['group']=='application' and c['split']=='dev']
         cases=dev[args.offset:args.offset+args.sample]
+    elif args.focus in ('semantic','transfer','application','literal','formula'):
+        if args.focus in ('semantic','transfer'):
+            from course import independent_probes
+            cases=independent_probes(cases,args.focus)
+        else:
+            cases=[c for c in cases if c['group']==args.focus]
+        if args.sample<1 or args.offset<0 or args.offset+args.sample>len(cases):
+            ap.error('Invalid probe range')
+        cases=cases[args.offset:args.offset+args.sample]
     save(out / 'cases.json', cases)
     import rag
     from asr_policy import cpu_threads
@@ -237,6 +249,10 @@ def main():
     print('indexed',meta['indexed'],meta['chunks'],round(meta['index_seconds'],2),flush=True)
     if args.focus=='fusion':
         return fusion_probe(out,db,rag,cases)
+    with db.open_db() as conn:
+        # Verify the returned text against its specific indexed file, page and part.
+        originals = {(Path(p).name,n,i):body for p,n,i,body in conn.execute(
+            'select path,page,part,body from origin join vec using(id)')}
     proc = psutil.Process()
     with (out / 'rows.jsonl').open('x', encoding='utf8') as log:
         for i, c in enumerate(cases):
@@ -255,6 +271,9 @@ def main():
                                               for k,h in zip(refs,hits)))
             row = dict(**c, ranked=refs, scores=measures, seconds=elapsed, rss=proc.memory_info().rss,
                        peak=getattr(proc.memory_info(),'peak_wset',None), error=result.get('error',False),
+                       verified=sum(bool(h.get('source_id')) and (db.DOCS/h['file']).is_file()
+                                    and originals.get((Path(h['file']).name,h['page'],h['part']))==h['text']
+                                    for h in hits),
                        parts=result.get('subqueries',[]), evidence=result.get('evidence',{}),
                        ranking=result.get('ranking'), warnings=result.get('warnings',[]),
                        valid=sum((db.DOCS/h['file']).is_file() and bool(h.get('source_id')) for h in hits))

@@ -404,8 +404,107 @@ details td:nth-child(2){min-width:245px}tr:hover{background:#eff8f7}</style>
     (args.out/'comparison.html').write_text(page+'<h2>逐项核查</h2>'+''.join(sections)+'</html>',encoding='utf8')
 
 
+def quality(manifest, out):
+    """Collect non-overlapping retrieval batches. No application or model imports."""
+    from course import topics
+    spec=read(manifest)
+    baseline,meta=load_run(Path(spec['baseline']),'course')
+    old={r['id']:r for r in baseline}
+    targets={r['gold'][0]:topics_row for r,topics_row in
+             zip(sorted(choose(baseline,'literal'),key=lambda x:x['id']),topics())}
+    audit={}
+    def collect(name,focus,total):
+        data={}
+        for folder in map(Path,spec[name]):
+            m=read(folder/'meta.json')
+            if m.get('focus')!=focus or m['models']!=meta['models'] or m['batch']!=meta['batch']:
+                raise ValueError('Wrong probe configuration')
+            cases=read(folder/'cases.json')
+            raw=folder/'rows.jsonl'
+            rows=list(map(json.loads,raw.read_bytes().splitlines()))
+            if (sha(folder/'cases.json')!=m['cases'] or len(rows)!=len(cases) or
+                    read(folder/'complete.json')!=dict(rows=len(rows),sha=sha(raw))):
+                raise ValueError('Failed integrity check')
+            audit[folder.name]=sha(raw)
+            for c,r in zip(cases,rows):
+                if r['id'] in data or any(r[k]!=v for k,v in c.items()) or r.get('error'):
+                    raise ValueError('Failed or overlapping probe')
+                if focus!='fusion' and r['group']!=focus:
+                    raise ValueError('Unexpected question type')
+                if focus in ('application','fusion') and any(c[k]!=old[r['id']][k] for k in c):
+                    raise ValueError('Changed application question')
+                data[r['id']]=r
+        if len(data)!=total:
+            raise ValueError('Incomplete batch series: '+name)
+        return data
+
+    trial=collect('fusion','fusion',80)
+    fusion=[]
+    for key in ('fixed','rrf','union'):
+        arm=[r['arms'][key] for r in trial.values()]
+        fusion.append([key,len(arm),sum(v['recalled'] for v in arm),sum(v['scores']['hit1'] for v in arm),
+                       sum(v['scores']['hit5'] for v in arm),round(mean(v['pool_size'] for v in arm),2)])
+    rows=[]
+    changes=[]
+    for key,title,n in [('application','原应用',100),('semantic','语义改写',50),('transfer','新场景',50)]:
+        newer=collect(key,key,n)
+        older=old if key=='application' else collect(key+'_base',key,n)
+        for uid,r in newer.items():
+            if any(r[k]!=older[uid][k] for k in ('query','gold','split')):
+                raise ValueError('Unpaired result')
+            if r['scores']['hit5']!=older[uid]['scores']['hit5']:
+                changes.append([title,uid,'改善' if r['scores']['hit5'] else '退步',r['query'],r['gold'][0]])
+        for split in ('all','dev','holdout'):
+            ids=[i for i,r in newer.items() if split=='all' or r['split']==split]
+            for name,group in [('原版',older),('新版',newer)]:
+                part=[group[i] for i in ids]
+                rows.append([title,split,name,len(part),*[pct(mean(r['scores'][k] for r in part))
+                    for k in ('hit1','hit3','hit5','mrr5','ndcg5')],*latency(part)[:2]])
+
+    # Match every returned synthetic citation to the original generator, not just the database.
+    verified=count=0
+    for key in ('application','semantic','transfer'):
+        for p in map(Path,spec[key]):
+            path=p/'data/knowledge.sqlite'
+            if path.resolve()!=path or (Path(str(path)+'-wal').exists() and Path(str(path)+'-wal').stat().st_size):
+                raise ValueError('Check fixture database')
+            with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+                blocks=db.execute('select path,page,body from origin join vec using(id)').fetchall()
+            docs={Path(file).name+'#'+str(page):body for file,page,body in blocks}
+            if len(blocks)!=100 or set(docs)!=set(targets):
+                raise ValueError('Unexpected fixture pages')
+            valid=set()
+            for ref,(title,eq,desc,_) in targets.items():
+                if ''.join(docs[ref].split())==''.join((title+'。'+desc+'。关系式'+eq).split()):
+                    valid.add(ref)
+            for r in map(json.loads,(p/'rows.jsonl').read_bytes().splitlines()):
+                count+=len(r['ranked'])
+                verified+=max(0,r['verified']-sum(ref not in valid for ref in r['ranked']))
+    if any((p/'.git').exists() or (p/'knowledge.sqlite').exists() for p in out.resolve().parents):
+        raise ValueError('Choose an external directory')
+    out.mkdir(parents=True,exist_ok=False)
+    save(out/'quality.json',dict(fusion=fusion,rows=rows,changes=changes,verified=verified,total=count,audit=audit))
+    page="""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>检索质量对照</title>
+<style>body{max-width:1250px;margin:4vw auto;padding:0 3vw;color:#153f48;background:#f4f7f8;font:15px/1.65 system-ui}
+.scroll{overflow:auto}table{white-space:nowrap;background:white;width:100%;border-collapse:collapse}
+td,th{padding:10px;text-align:right;border-bottom:1px solid #dae6e6}th{background:#deeeeb}
+td:first-child,th:first-child{text-align:left}tr:nth-child(even){background:#eff9f5}h2{margin-top:2em}</style>
+<h1>AnchorRAG · 检索质量对照</h1>
+<p>每道题指定一页。前五命中等于该题的 Recall@5。新题由同一套课程卡片改写，题目不同，知识点有重合。
+开发组用于比较排序方法。留出组已查看，不能当作独立盲测。时间单位为秒，含批次首次调用，不含资源等待。</p>
+<h2>召回策略 · 开发组</h2>"""
+    page+=table('策略 问题 候选覆盖 首位命中 前五命中 平均候选数',fusion)
+    page+='<h2>实际检索 · 分组对比</h2>'+table('任务 分组 版本 题数 首位 前三 前五 MRR@5 nDCG@5 中位 P95',rows)
+    page+=f'<p>文件、页码、分块和合成原文一致的引用为 {verified}/{count}。该检查验证位置与文本，不代表所有候选均回答了问题。</p>'
+    page+='<h2>前五命中变化</h2>'+table('任务 编号 变化 问题 预期来源',changes)+'</html>'
+    (out/'quality.html').write_text(page,encoding='utf8')
+
+
 if __name__=='__main__':
-    if sys.argv[1:2]==['p0']:
+    if sys.argv[1:2]==['quality']:
+        quality(Path(sys.argv[2]),Path(sys.argv[3]))
+    elif sys.argv[1:2]==['p0']:
         compare_p0(sys.argv[2:])
     else:
         main()
