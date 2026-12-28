@@ -151,6 +151,16 @@ def groups(events):
                 cand = [frames[l-1]]
         if not cand:
             continue
+        # Filter before signing, so cached links cannot bypass these checks.
+        if _RE_NUM.search(text):
+            from anchor_qa import quantities
+            spoken = quantities(text)
+            if spoken:
+                cand = [(t, body, flag) for t, body, flag in cand
+                        if not (flag and a-t > 4500)
+                        and (not (shown := quantities(body)) or not spoken.isdisjoint(shown))]
+        if not cand:
+            continue
         sig = hashlib.sha256(json.dumps([REV, a, b, text, cand], ensure_ascii=False).encode('utf-8')).hexdigest()
         yield (a, b, src), sig, text, cand
 

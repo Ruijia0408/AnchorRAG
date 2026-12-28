@@ -428,6 +428,17 @@ class MultimodalTests(unittest.TestCase):
         self.assertFalse(av.earlier_slide(query,(0,slide,'存疑'),72000))
         self.assertFalse(av.earlier_slide(query,(0,slide,''),180001))
 
+    def test_measured_slide_conflicts(self):
+        import video_align as av
+        def choices(body, flag='', t=0):
+            query='放电电流为15毫安'
+            return list(av.groups([(t,t,'frame',body,body,flag,''),
+                                   (12000,13000,'asr',query,query,'','')]))
+        self.assertFalse(choices('放电电流15安培'))
+        self.assertTrue(choices('放电电流15mA'))
+        self.assertTrue(choices('放电电流15毫安','模糊',11000))
+        self.assertFalse(choices('放电电流15毫安','模糊'))
+
     def test_duplicate_frames(self):
         import video3
         from PIL import Image,ImageDraw
