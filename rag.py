@@ -688,10 +688,11 @@ def original_image(file: str, page: int, region: list[float] | None = None) -> l
 
 
 def video_frame(file: str, time_ms: int) -> lib.Picture:
-    """按视频相对路径和毫秒时间戳获取关键帧原图（优先取已缓存原帧，超出邻域时按时间实时抽帧）。适用于画面疑点、[视觉主体]或需确认视频视觉细节时按需调用。"""
+    """按视频相对路径和毫秒时间戳获取关键帧原图（仅复用同一时间戳且校验通过的缓存，其余按时间解码）。适用于画面疑点、[视觉主体]或需确认视频视觉细节时按需调用。"""
     from PIL import Image
     import media_v1
     import video3
+    import hashlib
 
     p = (docs / file).resolve()
     if not p.is_relative_to(docs.resolve()) or not p.is_file() or p.suffix.lower() not in media_v1.MEDIA:
@@ -706,17 +707,22 @@ def video_frame(file: str, time_ms: int) -> lib.Picture:
         info = json.loads(row['body']) if row and row['body'] else media_v1.probe(p)
         if not info.get('video'):
             raise ValueError('该文件不含视频轨')
+        if info.get('seconds') and t >= info['seconds'] * 1000:
+            raise ValueError('时间戳超出视频范围')
         ev = c.execute(
-            'select t,frame from video_event where job=? order by abs(t-?) limit 1',
+            'select frame from video_event where job=? and t=?',
             (video3.key(h), t),
         ).fetchone()
-        if ev and abs(ev['t'] - t) <= 4000:
-            fp = video3.image_path(ev['frame'])
-            if fp.is_file():
-                data = fp.read_bytes()
-        if data is None:
-            fhash = video3.frame(p, info['video'][0]['index'], t)
-            data = video3.image_path(fhash).read_bytes()
+    if ev and isinstance(ev['frame'], str):
+        try:
+            cached = video3.image_path(ev['frame']).read_bytes()
+        except (OSError, ValueError):
+            pass
+        else:
+            if hashlib.sha256(cached).hexdigest() == ev['frame']:
+                data = cached
+    if data is None:
+        data = video3.displayed_frame(p, info['video'][0]['index'], t)
 
     if key(p) != h:
         raise ValueError('读取期间视频已变化，请重试')

@@ -493,6 +493,39 @@ class MultimodalTests(unittest.TestCase):
         self.assertTrue(choices('放电电流15毫安','模糊',11000))
         self.assertFalse(choices('放电电流15毫安','模糊'))
 
+    def test_video_frame_uses_only_verified_exact_cache_hits(self):
+        import rag,video3,hashlib,io,sqlite3
+        from PIL import Image
+        from contextlib import nullcontext
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(':memory:')) as c:
+            c.row_factory=sqlite3.Row
+            root=Path(temp).resolve()
+            (root/'lesson.mp4').write_bytes(b'fixture')
+            c.execute('create table media_info(path,h,body)')
+            video3.schema(c)
+            def picture(color):
+                dst=io.BytesIO()
+                Image.new('RGB',(8,8),color).save(dst,format='PNG')
+                return dst.getvalue()
+            old,new=picture('red'),picture('blue')
+            digest=hashlib.sha256(new).hexdigest()
+            with patch.object(rag,'docs',root), patch.object(rag,'key',return_value='h'), \
+                    patch.object(rag.lib,'db',return_value=nullcontext(c)), patch.object(video3,'STORE',root), \
+                    patch.object(video3.media_v1,'probe',return_value=dict(video=[dict(index=0)],seconds=10)), \
+                    patch.object(video3,'displayed_frame',return_value=old) as decode:
+                fp=video3.image_path(digest)
+                fp.parent.mkdir()
+                fp.write_bytes(new)
+                c.execute('insert into video_event values(?,?,?,?)',(video3.key('h'),7000,digest,'change'))
+                self.assertEqual(rag.video_frame('lesson.mp4',7000).data,new)
+                decode.assert_not_called()
+                self.assertEqual(rag.video_frame('lesson.mp4',6999).data,old)
+                fp.write_bytes(b'bad')
+                self.assertEqual(rag.video_frame('lesson.mp4',7000).data,old)
+                self.assertEqual(decode.call_count,2)
+                with self.assertRaises(ValueError):
+                    rag.video_frame('lesson.mp4',10000)
+
     def test_duplicate_frames(self):
         import video3
         from PIL import Image,ImageDraw

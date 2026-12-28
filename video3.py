@@ -139,6 +139,22 @@ def select(arr, start: int, end: int, ref=None, last: int = -10000):
         ref, last, prev = im, t, after
 
 
+def displayed_frame(p: Path, idx: int, t: int) -> bytes:
+    """Decode the frame visible at t, including the hold before the next PTS."""
+    # Keep preroll from the previous keyframe. Relative timestamps at or before
+    # zero are eligible for output tick zero; positive PTS round to a later tick.
+    data = speech.run([
+        '-ss', str(t / 1000), '-noaccurate_seek', '-threads', '1',
+        '-format_whitelist', media_v1.FORMATS, '-i', str(p), '-map', f'0:{idx}',
+        '-vf', 'fps=fps=1:start_time=0:round=up:eof_action=pass',
+        '-frames:v', '1', '-an', '-vcodec', 'png', '-threads', '1',
+        '-f', 'image2pipe', 'pipe:1',
+    ])
+    if not data.startswith(b'\x89PNG'):
+        raise ValueError('未解出该时刻的画面，请核对视频时长')
+    return data
+
+
 def frame(p: Path, idx: int, t: int) -> str:
     data = speech.run([
         '-ss', str(t / 1000), '-format_whitelist', media_v1.FORMATS,
