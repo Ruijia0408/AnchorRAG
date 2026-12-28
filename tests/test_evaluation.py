@@ -340,6 +340,26 @@ class MultimodalTests(unittest.TestCase):
                 self.assertEqual(r['evidence']['assessment'],'conflict')
                 self.assertTrue(r['warnings'])
 
+    def test_chart_decode_and_legacy_server(self):
+        from unittest.mock import Mock
+        import localvision
+        import anchor_qa as qa
+        detail=dict(prompt=qa.CHART_PROMPT, grammar=qa.CHART_GRAMMAR, schema=qa.CHART_SCHEMA)
+        raw='{"series":"multiple"}'
+        response=dict(choices=[dict(message=dict(content=raw),finish_reason='stop')])
+        for legacy in (False,True):
+            batch=localvision.Batch(model='4B',cpu=True)
+            batch._ensure_server=Mock()
+            batch.request=Mock(side_effect=[RuntimeError('400'),response] if legacy else [response])
+            self.assertEqual(batch.qwen(b'image',detail,guard=Mock() if legacy else None),raw)
+            calls=batch.request.call_args_list
+            self.assertEqual(len(calls),2 if legacy else 1)
+            self.assertEqual(calls[0].args[1]['grammar'],qa.CHART_GRAMMAR)
+            self.assertNotIn('response_format',calls[0].args[1])
+            if legacy:
+                self.assertNotIn('grammar',calls[1].args[1])
+                self.assertEqual(calls[1].args[1]['response_format']['schema'],qa.CHART_SCHEMA)
+
     def test_chart_incomplete(self):
         import anchor_qa as qa
         for q in ('表中编号4的值','表中编号1、2、4的值'):

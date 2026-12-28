@@ -353,15 +353,31 @@ class Batch:
                 'repeat_penalty': 1.06,
                 'max_tokens': max_tokens,
             }
-            if isinstance(detail, dict) and detail.get('schema'):
+            if isinstance(detail, dict) and detail.get('grammar'):
+                payload['grammar'] = detail['grammar']
+            elif isinstance(detail, dict) and detail.get('schema'):
                 payload['response_format'] = {'type': 'json_object', 'schema': detail['schema']}
+
+            def complete():
+                try:
+                    response = self.request('/v1/chat/completions', payload)
+                except RuntimeError as exc:
+                    # Older local servers may only support JSON schema.
+                    if ('grammar' not in payload or not detail.get('schema')
+                            or str(exc) not in ('400', '422')):
+                        raise
+                    fallback = dict(payload)
+                    del fallback['grammar']
+                    fallback['response_format'] = {'type': 'json_object', 'schema': detail['schema']}
+                    response = self.request('/v1/chat/completions', fallback)
+                return response['choices'][0]
 
             if guard:
                 result: dict = {}
 
                 def _generate():
                     try:
-                        result['choice'] = self.request('/v1/chat/completions', payload)['choices'][0]
+                        result['choice'] = complete()
                     except Exception as exc:
                         result['error'] = exc
 
@@ -374,7 +390,7 @@ class Batch:
                     raise result['error']
                 choice = result['choice']
             else:
-                choice = self.request('/v1/chat/completions', payload)['choices'][0]
+                choice = complete()
 
             if choice.get('finish_reason') == 'length':
                 raise ValueError('结构输出达到长度上限，保留整页供核对')
