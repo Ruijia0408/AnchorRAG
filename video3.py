@@ -506,6 +506,28 @@ def short_time(t: int) -> str:
     return f'{t // 1000}' + (f'.{t % 1000:03d}').rstrip('0').rstrip('.') + 's'
 
 
+_VISUAL_HINT = re.compile(r'\[视觉主体[：:]\s*([^\]\n]+)\]')
+_HINT_WARNING = '机器推测的视觉主体，不能当作原文，请按时间回查视频帧'
+
+
+def separate_hints(out, t, text):
+    """Keep model descriptions out of compact transcripts without editing cached evidence."""
+    def collect(match):
+        out.setdefault('visual_hints', []).append(
+            dict(time_ms=t, description=match[1].strip(), warning=_HINT_WARNING))
+        return ''
+    if not text or '[视觉主体' not in text:
+        return text
+    return _VISUAL_HINT.sub(collect, text).strip()
+
+
+def annotate_raw(out):
+    for segment in out['segments']:
+        if segment['source']=='frame' and _VISUAL_HINT.search(segment['text'] or ''):
+            separate_hints(out,segment['start_ms'],segment['text'])
+            segment['visual_warning']=_HINT_WARNING
+
+
 def joined(c, h: str, out: dict, voice: str | None, start: int, end: int, cursor: int, raw: bool, limit: int) -> dict:
     """Each selected event occurs once. Repeated exact visual lines use a local reference."""
     import video_align
@@ -537,7 +559,8 @@ def joined(c, h: str, out: dict, voice: str | None, start: int, end: int, cursor
             where e.job=? and e.t<=? order by e.t desc limit 1
         """, (VERSION, job, start)).fetchone()
         if prior and prior[0] < start and prior[1] and prior[1].strip() != '[无正文]':
-            out['preceding_frame'] = {'time_ms': prior[0], 'text': prior[1], 'warning': prior[2]}
+            body = separate_hints(out,prior[0],prior[1])
+            out['preceding_frame'] = {'time_ms': prior[0], 'text': body, 'warning': prior[2]}
 
     if raw:
         out['segments'] = [
@@ -548,6 +571,7 @@ def joined(c, h: str, out: dict, voice: str | None, start: int, end: int, cursor
             }
             for a, b, src, t, _, flag, x in rows
         ]
+        annotate_raw(out)
         return out
 
     if voice and any(x[2] != 'frame' for x in rows):
@@ -573,6 +597,7 @@ def render_rows(rows, out: dict, *, connection=None, job=None) -> dict:
         if src != 'frame':
             audio.append((a, b, src, orig, txt, flag, x))
             continue
+        txt = separate_hints(out,a,txt)
         if not txt or (txt.strip() == '[无正文]' and not flag) or (txt == last and not flag):
             continue
         flush()

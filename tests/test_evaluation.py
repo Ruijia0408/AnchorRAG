@@ -493,6 +493,22 @@ class MultimodalTests(unittest.TestCase):
         self.assertTrue(choices('放电电流15毫安','模糊',11000))
         self.assertFalse(choices('放电电流15毫安','模糊'))
 
+    def test_visual_subject_is_not_transcribed_text(self):
+        import video3
+        mixed='电压 12 伏\n[视觉主体：电路图]'
+        rows=[(0,0,'frame',mixed,mixed,'',''),
+              (3000,3000,'frame','','[视觉主体:转动的叶片]','','')]
+        out=video3.render_rows(rows,{})
+        self.assertIn('电压 12 伏',out['text'])
+        self.assertNotIn('电路图',out['text'])
+        self.assertEqual([h['time_ms'] for h in out['visual_hints']],[0,3000])
+        raw=dict(segments=[dict(start_ms=0,source='frame',text=mixed),
+                           dict(start_ms=1,source='asr',text=mixed)])
+        video3.annotate_raw(raw)
+        self.assertEqual(raw['segments'][0]['text'],mixed)
+        self.assertIn('visual_warning',raw['segments'][0])
+        self.assertNotIn('visual_warning',raw['segments'][1])
+
     def test_video_frame_uses_only_verified_exact_cache_hits(self):
         import rag,video3,hashlib,io,sqlite3
         from PIL import Image

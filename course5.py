@@ -201,6 +201,7 @@ def media_item(c, r, x: dict, stage: str) -> dict:
                 {'start_ms': a, 'end_ms': b, 'source': src, 'text': t, 'flag': f, 'attempts': json.loads(extra) if src == 'asr' else []}
                 for a, b, src, t, _, f, extra in x['rows']
             ]
+            video3.annotate_raw(item)
         else:
             import video_align
 
