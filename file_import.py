@@ -96,6 +96,36 @@ def _finish_move(src, dest, expected, before):
         api.SetFileInformationByHandle(original, 4, True)
 
 
+_PARALLEL_BYTES = 16 * 1024 * 1024
+
+
+def _verify_copy(src, tmp, before):
+    """Verify both complete streams. Only overlap reads for a single large local transfer."""
+    import source
+    import win32file
+    if stamp(src) != before:
+        raise ValueError('源文件已变化或校验失败')
+    if before[2] >= _PARALLEL_BYTES and all(
+            win32file.GetDriveType(p.anchor) == win32file.DRIVE_FIXED for p in (src, tmp)):
+        from concurrent.futures import ThreadPoolExecutor
+        # Do not let a writer replace or edit one stream while the other is still being read.
+        with ExitStack() as held:
+            for path in (src, tmp):
+                handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
+                                              None, win32file.OPEN_EXISTING, 0, None)
+                held.callback(handle.Close)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                original = pool.submit(source.digest, src)
+                digest = source.digest(tmp)
+                matches = original.result() == digest
+    else:
+        digest = source.digest(tmp)
+        matches = source.digest(src) == digest
+    if not matches or stamp(src) != before:
+        raise ValueError('源文件已变化或校验失败')
+    return digest
+
+
 def transfer(src, dest, move, *, connection=None):
     import catalog
     import source
@@ -120,9 +150,7 @@ def transfer(src, dest, move, *, connection=None):
         if move:
             with tmp.open('r+b') as out:
                 os.fsync(out.fileno())
-        digest = source.digest(tmp)
-        if stamp(src) != before or source.digest(src) != digest or stamp(src) != before:
-            raise ValueError('源文件已变化或校验失败')
+        digest = _verify_copy(src, tmp, before)
         media = catalog.media_v1.probe(tmp) if suffix in catalog.MEDIA else None
         if dest.exists():
             raise ValueError('同名文件已存在')

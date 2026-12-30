@@ -106,15 +106,12 @@ def register(c, p: Path, h: str | None = None, info: dict | None = None, *, veri
     )
 
 
-def refresh(c, gate=None, *, verify_legacy=False) -> None:
+def refresh(c, gate=None, *, verify_legacy=False, media=None) -> None:
     import catalog
     import source
 
     with catalog.LOCK:
-        files = [
-            p for p in source.docs.rglob('*')
-            if p.suffix.lower() in MEDIA and p.is_file() and catalog.course(p) != catalog.INBOX and not p.name.startswith('~$')
-        ]
+        files = source.inventory()[1] if media is None else media
         total = len(files)
         for i, p in enumerate(files, 1):
             catalog.safe(p)

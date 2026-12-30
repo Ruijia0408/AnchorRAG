@@ -1,4 +1,4 @@
-# AnchorRAG 1.1.4 运行维护
+# AnchorRAG 1.2.0 运行维护
 
 在程序目录用 PowerShell 执行命令。下文默认源码安装；安装版和便携版将 `.venv\Scripts\python.exe` 换为 `runtime\python.exe`，旧版可能是 `runtime\Scripts\python.exe`。执行 `runtime\python.exe -X utf8 scripts\check_env.py` 检查依赖和模型哈希。数据路径与旧库迁移见 [README](README.md)。备份命令的源路径应指向实际资料根目录。
 
@@ -125,3 +125,51 @@ Git 只接收 .gitignore 逐项列出的公开文件。新增源码时需审核�
 用 `python scripts/snapshot.py 备份目录 新演练目录 --restore --materials` 恢复到独立位置，核对资料、笔记和数据库后再考虑切换。清单用于检测损坏，请仅使用可信来源的备份。`python scripts/snapshot.py 备份父目录 --retention-days 30` 只列出超过指定天数的复查建议，每类最新一份不标记，不自动删除。未启用自动跨盘复制。
 
 隔离评测快照可执行 `benchmarks/workflows.py --fields` 或 `--review-search`，分别复测属性干扰以及多问、续页和单位等值检索。前者的列依次为问题、是否缺答案、是否提醒、是否命中指定文件页；后者为问题、命中文件、页码和子问。
+
+## 总结任务执行与验收
+
+- 日常单点问答仍用 search。总结先 library 确认相对路径，再 summary_plan(target, goal)。本次明确的 mode 和 style 覆盖已保存设置，其余沿用默认。章节先定位页码，跨文件按范围分别规划。保留 plan_id。禁止先 search 探路或重复 full_start。
+- lite 用 read_pages(target, plan_id=计划号, start_page=起始页) 沿 next_page 读至空。plan_only 不计已读。保留角标和异色，pending_local 等待后重读或整页核图并 save_visual_check。R3 核 original_image 并 save_visual_check，只有全部疑点核清才标 resolved，partial 标明页码。R2 先核上下文。禁止建卡。
+- balanced 和 strict 使用返回的 job，full_prepare 到 pending=0，沿 full_read(stage=analysis) 游标遍历，按 required 调整页 page_image，save_batch 检查 retry。仅对 full_status.review 逐一复核。strict 可视文档页两轮均须整页看图，不合并重复页。纯文字按段复核，媒体按时间轴。长篇 chapter_save 后 full_report(overview=综述)，检查 blocked、pending、chapter_gaps、doubts。断点续跑沿用计划号和任务号。
+- 完整分析与输出详略分开。精炼摘要保留主干和重点，标准精讲展开条件与例题，全面详述保留推导、例外和来源。按计划交付对应格式并核实文件。交付前调用 summary_check(plan_id, body=最终正文, stars=标星重点原文列表, output_format=实际格式)，内部复用 guide_save 核查。漏项先补齐，误报、摘要取舍与未解项按 exceptions_required 逐条传 omissions 并向用户披露。只有 complete=true 才能声明检查通过。受阻时报告进度与未解项，不承诺零遗漏。
+- 公式 R0 直接使用，R1 只恢复排版，不额外看图。R2 用同页原文消歧（至少6字，轻量 summary_check 的 formula_context 按页序字符串传，深度填卡片 reason），仍不明则核图。R3 必须核图，纯文字未解标疑点。严格模式仍两轮核图。保留符号与条件，分式用数学块，勿凭常识补式。
+- 精炼摘要和仅重点与例题允许压缩一般细节，仍须覆盖核心结论和标星重点。formula_conflicts 表示公式符号或上下标存在差异，先对照原件修正，不能用 omissions 跳过。
+
+### 归纳模式与复核
+
+自动按目标、章节和风险分配深度。以 summary_plan 返回的 mode 选流程，routing 仅为预检。轻量按 topic、missing_sections 和 checks.sections.review_hints 核对章节。混合任务按 full_read 的 depth 与 required 执行，lite 可交 unit、summary。连续推导可用 chapter、note、parts 共享讲解，逐页保留 points、formulas。strict 第二轮按 verify 和 cross_check 查漏纠错。精炼输出不缩减阅读范围。
+
+显式 mode 优先，省略时沿用管理中心的已保存模式。自动预检扫描指定范围的原生文字、视觉线索和公式，不启动推理模型。识别章节标题，过长或无标题的内容按最多 12 页分组。复杂图形、纯图、乱码和残缺公式等高风险可视页进入严格复核，公式、例题、重点或全量目标进入深度分析。音视频沿用时间轴。routing 展示前 40 组与总数，混合任务使用同一个 job。预检增加首轮开销，风险等级由规则估计。
+
+轻量计划只为已交付页登记短主题。无明显标题时每 8 页形成一组线索；缺少明确章节时按提示补写或逐项说明。精炼摘要允许取舍，仍保留复查提示。既有任务没有主题的旧页不会自动补造记录。
+
+同一文档的连续推导可以在 save_batch 的 cards 中提交以下结构。每批展开后最多 12 页。共同说明保存在首张卡，后续卡标明共同范围，单页可另写 note。按页返回 saved 与 retry，部分失败只重交失败页，复核仍须逐页完成。
+
+~~~json
+[{"chapter":"声速","note":"先定义传播速度，再代入距离和时间。","parts":[{"unit":2,"points":["速度是距离与时间的比值"],"formulas":["v=s/t"]},{"unit":3,"points":["计算时统一单位"]}]}]
+~~~
+
+严格页首轮保留原文条件、公式、图表与例外，次轮先核原件，再对照卡片的差异。可视页两次均调用整页 page_image。事实检查只比较有明确对应的原文和陈述，不能替代人工或模型判断。没有可靠文字层时仍需看图。
+
+## 逐条事实核验
+
+在现有 summary_plan 范围内，用 verify_facts(plan_id, body, start=1, amount=6) 核对总结、答复或知识卡草稿。单批最多 20 条，保持正文不变，沿 next_start 继续。每行标页码或单元，不同文件使用 [目录/文件名.pdf] p.2。课外解释单独以“补充知识：”起行，不计作原文支持。工具只读资料，不记录已读页，不替代核图和复核任务。
+
+- 默认 auto 优先匹配原文、数值、规则。候选由 BM25 及可用的本地 BGE 向量和重排模型挑选。已有索引缺失时使用计划内的本地提取结果。向量只用于排序。mode=rules 关闭模型推理。
+- supported 表示候选证据支持。contradicted、missing_condition、insufficient、disputed、unverified 需要查原件。supplement 是作者主动标出的补充。检查 items 中的来源、时间点、方法和引文。跨文件额外对照至多两份资料，不能证明所有文件一致。模型看图的 quote 是视觉转录，仍需核对。无音轨转录时不推断语音内容。
+- summary_check 保留原参数，fact_mode=auto 在轻量正文未通过词项匹配时尝试本地语义复查。rules 只走原验收流程。需要逐条约束交付时传 full，在首个存在未解决断言的批次停止，修正后再提交完整正文。即使语义判定通过，原阅读、公式、标星和知识卡覆盖要求仍生效。长稿可能需要较长时间，建议先按批核验。
+- 语义模型沿用本地问答的模型设置。无法启动模型、引文定位失败或缺少证据时不自动认定为正确。Archive/fact-decisions.sqlite 最多保留约 5000 条文本判定，键含资料快照、断言、候选证据、规则及模型版本信息。缓存保存标签、编号与原文偏移量，不保存正文、图像和提示词。图像重新核对，不复用文本判定。
+- 可用本机 Python 运行 benchmarks/facts.py 复测六个合成样例。模型关闭时可能返回未核实，脚本对未达到预期的分类以非零状态退出。该实验不代表真实课程准确率。
+
+### 归纳设置
+
+1. 选择知识库，手动输入资料范围。留空整理全库。单文件可填 10-15,20 或第 2 章，多个文件可分行写相对路径和范围，音视频可写 03:00-05:00。明确范围可本地预检，主题描述由 AI 定位，有歧义时先确认。
+2. 归纳方式有四个独立按钮，单选自动判断、轻量直读、深度全量或严格全图。三档详略只改变成品，不缩减读取和核验。自定义最多 3000 字，可保存课程偏好或全局默认。
+3. 未选「标注原文出处」时，成品不附出处和单元映射。未选「保留重要原图」时，成品采用文字解释。内部核图、查证和覆盖检查仍保留。复制指令带上当前设置，调用 full_report 时传本次 plan_id，同一任务省略计划号时沿用最近的关联计划。
+4. 「分析详情」按需预检，不启动正式任务。把指令交给连接知识库的 AI 客户端，验收时传实际输出格式。Studio.resolveSettings 预留声明式 Skill 交付偏好，当前不加载外部 Skill。
+
+### 历史归纳复用
+
+- 自动判断进入全量流程后、深度全量和严格全图均在 full_prepare 核对文件路径、版本、页码、页面标识和历史核验状态。严格页只接受有效的严格复核记录。独立卡可跨范围复用，其他卡仅在完整有序范围相同且已核图或严格复核时复用。带疑点的卡重新处理。轻量直读保留原文遍历。
+- 以 full_status 的 reused 和各阶段 pending 为准。读取 outline、cards 核对新目标，未覆盖的要求用 revisit 定向回查，按本次要求重新组织并验收。来源卡修改或重开时，stale_reuse 列出需要回查的单元。覆盖检查中的 reuse_origins 记录文档卡来源。
+- 勾选「本次强制重新核验」生成 force_recheck=true 的指令，每次启动都会新建严格任务。需要续做时使用返回的 job，避免重复创建。复制后选项复位，不写入课程或全局偏好。

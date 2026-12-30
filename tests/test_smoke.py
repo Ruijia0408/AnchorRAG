@@ -161,7 +161,7 @@ class TestMcpContract(unittest.TestCase):
             'full_start', 'full_status', 'get_style', 'guide_save', 'library',
             'local_check', 'memory_delete', 'memory_get', 'memory_list', 'memory_save',
             'memory_update', 'original_image', 'page_image', 'practice', 'read_media', 'read_pages',
-            'recall', 'revisit', 'save_batch', 'save_visual_check', 'search', 'video_frame',
+            'recall', 'revisit', 'save_batch', 'save_visual_check', 'search', 'summary_check', 'summary_plan', 'verify_facts', 'video_frame',
         ]
         self.assertEqual(tools, expected)
 

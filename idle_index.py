@@ -43,6 +43,38 @@ def status(state: str, **kw) -> None:
     write('status.json', {'time': time.strftime('%Y-%m-%d %H:%M:%S'), 'pid': os.getpid(), 'state': state, **kw})
 
 
+class Progress:
+    """One task clock for manual and idle workers. Repeated checkpoints aren't advances."""
+    def __init__(self, target=None):
+        self.target = target
+        self.started = time.time()
+        self.last = None
+        self.next_write = 0
+        self.pages = 0
+        self.step = ''
+
+    def stage(self, phase):
+        self.pages, self.step = 0, ''
+        self(phase)
+
+    def __call__(self, phase, p=None, n=0, total=0, page=0):
+        relative = str(p.relative_to(DOCS)) if p and p.is_relative_to(DOCS) else (p.name if p and p != ROOT else '')
+        marker = (phase, relative, n, total, page, self.pages, self.step)
+        if marker == self.last:
+            return
+        now = time.monotonic()
+        if self.target is None and self.last and self.last[0] == phase and self.last[1] and now < self.next_write:
+            return
+        self.last = marker
+        data = dict(phase=phase, file=relative, current=n, position=n, total=total, page=page,
+                    pages=self.pages, step=self.step, started=self.started, updated=time.time())
+        if self.target is not None:
+            self.target.update(data)
+        else:
+            status('正在' + phase, **data)
+            self.next_write = now + 1
+
+
 def config() -> dict:
     if not SETTINGS.exists():
         write('settings.json', DEFAULT)
@@ -145,7 +177,7 @@ class Guard:
         self.g = 101
         self.free = 0
         self.c = 100.0
-        self.report = 0.0
+        self.progress = Progress()
 
     def checkpoint(self) -> None:
         if CANCEL.exists():
@@ -191,10 +223,9 @@ class Guard:
             raise InterruptedError(why)
         if page and time.time() - p.stat().st_mtime < self.cfg['stable_seconds']:
             raise InterruptedError('等待文件写入完成')
-        if page and time.monotonic() >= self.report:
+        if total or page:
             phase = getattr(self, 'phase', '提取视觉结构' if self.vision else '本地处理')
-            status(f'正在{phase}', file=str(p.relative_to(DOCS)), position=n, total=total, page=page)
-            self.report = time.monotonic() + 2
+            self.progress(phase, p, n, total, page)
 
 
 def manifest() -> list[tuple[str, int, int]]:
@@ -210,9 +241,13 @@ def quality(db, gate) -> dict:
 
     summary = []
     seen: set[str] = set()
+    progress = getattr(gate, 'progress', None)
+    total = db.execute('select count(*) from source_page').fetchone()[0] if progress else 0
     for index, (name, page, uid) in enumerate(db.execute('select path,page,uid from source_page order by path,page')):
         if index % 10 == 0:
             gate(ROOT, 0, 0, 0)
+            if progress:
+                progress('检查处理结果', Path(name), index + 1, total, page)
         if uid in seen:
             continue
         seen.add(uid)
@@ -232,6 +267,8 @@ def quality(db, gate) -> dict:
         if qa and qa['extra_review']:
             summary.append({'file': str(Path(name).relative_to(DOCS)), 'page': page, **qa})
 
+    if progress:
+        progress.stage('核对跨页差异')
     evidence = (
         {'file': str(Path(name).relative_to(DOCS)), 'page': page, 'text': body}
         for name, page, body in db.execute(
@@ -257,6 +294,7 @@ def single() -> int:
 
     if not DOCS.is_dir():
         raise RuntimeError('Documents 目录不可用')
+    g.progress.stage('检查资料清单')
     snapshot = manifest()
     before = fingerprint()
     with open_db(DB_PATH, timeout=20.0) as db:
@@ -264,6 +302,7 @@ def single() -> int:
             g.running = True
             warnings = rag.sync(db, gate=g, vision=True, retry=False)
             g(ROOT, 0, 0, 0)
+            g.progress.stage('检查处理结果')
             checked = quality(db, g)
             if manifest() != snapshot or before != fingerprint():
                 raise InterruptedError('资料变化，等待下一次扫描')

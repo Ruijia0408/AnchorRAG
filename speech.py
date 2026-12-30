@@ -200,6 +200,9 @@ def audio_chunks(p, track, todo, done, worker, gate, check):
     with ThreadPoolExecutor(max_workers=1) as pool:
         for pos, (i, a, b) in enumerate(pending):
             if gate:
+                if getattr(gate, 'progress', None):
+                    gate.phase = '转写音频片段'
+                    gate.progress.step = f'{clock(a)} – {clock(b)}'
                 gate(p, i, len(todo), i)
             check()
             buf = future.result() if future is not None else pcm(p, track, a, b)
@@ -599,6 +602,9 @@ def transcribe_batch(c, gate=None):
         for i, item in enumerate(items, 1):
             path = item[0]
             if gate:
+                if getattr(gate, 'progress', None):
+                    gate.phase = '音视频转写'
+                    gate.progress.step = ''
                 gate(Path(path), i, len(items), 1)
             try:
                 message = process(c, worker, item, gate)

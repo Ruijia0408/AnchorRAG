@@ -460,15 +460,17 @@ def action(act: str, d: dict) -> dict:
     return {'ok': True}
 
 
-def reconcile(c, sources=None) -> bool:
+def reconcile(c, sources=None, *, media=None) -> bool:
     """Detect files moved/renamed/deleted in File Explorer and migrate DB paths by content hash."""
     import structure
 
     if not table_exists(c, 'stamp'):
         return False
     schema(c)
-    if sources is None:
-        sources = source.files()
+    if sources is None or media is None:
+        documents, media = source.inventory()
+        if sources is None:
+            sources = documents
     present = {str(p) for p in sources}
     stamp_rows = {r[0]: (r[1], r[2]) for r in c.execute('select path,h,warn from stamp')}
     has_sp = table_exists(c, 'source_page')
@@ -482,11 +484,7 @@ def reconcile(c, sources=None) -> bool:
     has_media = table_exists(c, 'media_slot')
     media_db = {r[0] for r in c.execute('select path from media_slot').fetchall()} if has_media else set()
     vanished_media = [p for p in media_db if source.missing(Path(p))]
-    new_media = [
-        p for p in docs.rglob('*')
-        if p.suffix.lower() in media_v1.MEDIA and p.is_file() and course(p) != INBOX
-        and not p.name.startswith('~$') and str(p) not in media_db
-    ] if has_media and docs.is_dir() else []
+    new_media = has_media and any(str(p) not in media_db for p in media)
 
     if not vanished and not untracked and not vanished_media and not new_media:
         return False
@@ -570,7 +568,7 @@ def reconcile(c, sources=None) -> bool:
 
         if new_media:
             try:
-                media_v1.refresh(c)
+                media_v1.refresh(c, media=media)
                 changed = True
             except (InterruptedError, OSError):
                 pass

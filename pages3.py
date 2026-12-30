@@ -325,7 +325,7 @@ def page_cues(path: Path, page_no: int) -> dict:
     return res
 
 
-def bulk_cues(path: Path, page_list) -> dict[int, dict]:
+def raw_cues(path: Path, page_list) -> dict[int, dict]:
     """Open PDF once to scan/load zero-GPU visual cues for a range of pages."""
     if not visual(path):
         return {pg: dict(_EMPTY_CUES, flags=[], badges=[]) for pg in page_list}
@@ -350,18 +350,51 @@ def bulk_cues(path: Path, page_list) -> dict[int, dict]:
                 res = scan_cues(doc[pg - 1])
                 atomic(store / f'{h}-{suf}-{pg}.cues2', packed(res))
                 out[pg] = res
-    if len(out) >= 6:
-        icon_only = [pg for pg, r in out.items() if 'star_icon' in r.get('flags', []) and not r.get('badges')]
-        if len(icon_only) / len(out) > 0.50:
-            for pg in icon_only:
-                out[pg] = dict(out[pg], flags=[f for f in out[pg]['flags'] if f != 'star_icon'])
     return out
 
 
-def _perceptual_hash(png_bytes: bytes) -> str:
-    gray = np.asarray(Image.open(io.BytesIO(png_bytes)).convert('L').resize((32, 32)), dtype=np.float32)
+def icon_only(cue):
+    return 'star_icon' in cue.get('flags', []) and not cue.get('badges')
+
+
+def filtered_cue(cue, suppress):
+    if suppress and icon_only(cue):
+        return dict(cue, flags=[f for f in cue['flags'] if f != 'star_icon'])
+    return cue
+
+
+def bulk_cues(path: Path, page_list) -> dict[int, dict]:
+    out = raw_cues(path, page_list)
+    if len(out) >= 6 and sum(map(icon_only, out.values())) * 2 > len(out):
+        return {pg: filtered_cue(cue, True) for pg, cue in out.items()}
+    return out
+
+
+def _perceptual_hash(image: Image.Image) -> str:
+    gray = np.asarray(image.convert('L').resize((32, 32)), dtype=np.float32)
     freq = cv2.dct(gray)[:8, :8]
     return np.packbits(freq > np.median(freq)).tobytes().hex()
+
+
+def _page_hash(page) -> str:
+    # Keep the original 1800px RGB samples and PIL conversion, without a PNG round trip.
+    pix = render_pixmap(page, 1800)
+    with Image.frombytes('RGB', (pix.width, pix.height), pix.samples) as image:
+        return _perceptual_hash(image)
+
+
+def _cached_page(uid: str) -> dict | None:
+    if not re.fullmatch('[0-9a-f]{64}', uid):
+        return None
+    try:
+        obj = json.loads((store / f'{uid}.base').read_bytes())
+    except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
+        return None
+    if (isinstance(obj, dict) and obj.get('uid') == uid
+            and all(isinstance(obj.get(k), str) for k in ('native', 'extra', 'text', 'ph', 'error'))
+            and all(isinstance(obj.get(k), bool) for k in ('visual', 'draw', 'mixed', 'bad'))):
+        return obj
+    return None
 
 
 def index_document(path: Path):
@@ -384,29 +417,31 @@ def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
     if saved:
         return saved
     meta = store / f'{file_hash}-{path.suffix.lower()}-{page_no}.r3'
-    if meta.exists():
-        base_path = store / f'{meta.read_text()}.base'
-        if base_path.exists():
-            return json.loads(base_path.read_bytes())
+    try:
+        mapped = meta.read_text(encoding='ascii')
+    except (FileNotFoundError, UnicodeError):
+        mapped = ''
+    if mapped and (saved := _cached_page(mapped)):
+        return saved
 
     native = ''
     extra = ''
     mixed = draw = bad = False
     ph = ''
     is_vis = visual(path)
-    rendered_1800: bytes | None = None
-
-    if not is_vis:
-        native = split_text(path)[page_no - 1]
-        raw = b'text'
-    elif path.suffix.lower() in images:
-        with Image.open(path) as im:
-            rgb = ImageOps.exif_transpose(im).convert('RGBA')
-            raw = sha(repr(rgb.size).encode() + rgb.tobytes()).encode()
-        mixed = True
-        bad = bool(_PUA_RE.search(native))
-    else:
-        with (nullcontext(document) if document is not None else fitz.open(pdf(as_visual(path)))) as doc:
+    is_pdf = is_vis and path.suffix.lower() not in images
+    handle = fitz.open(pdf(as_visual(path))) if is_pdf and document is None else nullcontext(document)
+    with handle as doc:
+        if not is_vis:
+            native = split_text(path)[page_no - 1]
+            raw = b'text'
+        elif not is_pdf:
+            with Image.open(path) as im:
+                rgb = ImageOps.exif_transpose(im).convert('RGBA')
+                raw = sha(repr(rgb.size).encode() + rgb.tobytes()).encode()
+            mixed = True
+            bad = bool(_PUA_RE.search(native))
+        else:
             page = doc[page_no - 1]
             native = page.get_text(sort=True)
             draw = _has_diagram(page) or bool(page.first_annot)
@@ -419,20 +454,21 @@ def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
             if mixed or draw or bad or len(native.strip()) < 20:
                 raw = render_page_obj(page, 2600)
                 raw += b''.join(x['digest'] for x in page.get_image_info(hashes=True))
-                rendered_1800 = render_page_obj(page, 1800)
             else:
                 raw = b'pdf-text'
 
-    uid = sha(raw + packed([native, extra, draw, mixed]))
-    base_path = store / f'{uid}.base'
-    if base_path.exists():
-        atomic(meta, uid.encode())
-        return json.loads(base_path.read_bytes())
+        uid = sha(raw + packed([native, extra, draw, mixed]))
+        del raw
+        if saved := _cached_page(uid):
+            atomic(meta, uid.encode())
+            return saved
 
-    need_vis = is_vis and (mixed or draw or bad or not native.strip())
-    if need_vis:
-        png_data = rendered_1800 if rendered_1800 is not None else display(path, page_no, 1800)
-        ph = _perceptual_hash(png_data)
+        if is_vis and (mixed or draw or bad or not native.strip()):
+            if is_pdf:
+                ph = _page_hash(page)
+            else:
+                with Image.open(io.BytesIO(display(path, page_no, 1800))) as image:
+                    ph = _perceptual_hash(image)
 
     value = '\n'.join(v for v in (native.strip(), extra.strip()) if v)
     obj = {
@@ -447,7 +483,7 @@ def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
         'ph': ph,
         'error': '',
     }
-    atomic(base_path, packed(obj))
+    atomic(store / f'{uid}.base', packed(obj))
     atomic(meta, uid.encode())
     return obj
 

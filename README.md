@@ -1,9 +1,11 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.1.4-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.2.0-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**第一次使用？[点击下载 Windows 安装版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.4/AnchorRAG-1.1.4-win-x64-setup.exe)** · [便携版](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.4/AnchorRAG-1.1.4-win-x64-portable.zip) · [离线检索模型包](https://github.com/Ruijia0408/AnchorRAG/releases/download/v1.1.4/AnchorRAG-1.1.4-win-x64-retrieval.zip)
+**[下载 Windows 稳定版](https://github.com/Ruijia0408/AnchorRAG/releases/latest)** · [查看 1.2.0 更新记录](CHANGELOG.md)
+
+在发布页展开 **Assets**，选择安装版（`setup.exe`）、便携版（`portable.zip`）或离线检索模型包（`retrieval.zip`）。下载版本以发布页标注为准。
 
 普通用户只需下载安装版。安装后保留两个默认模型，点击「校验并补齐」。模型下载慢时再选离线包。
 
@@ -18,6 +20,12 @@
 
 [直接查看安装步骤](#安装与首次使用windows-1011-x64)
 
+## 1.2.0 使用示例
+
+- **整理整门课**。在「归纳设置」选好资料范围和课程偏好，再让助手按章节整理。自动模式会区分普通页和含公式、图表的重点页。需要逐页看原图时，选择「严格全图」。
+- **检查讲义里的结论**。让助手用 `verify_facts` 在本次计划范围内逐条对照原文，再用 `summary_check` 检查交付内容。缺少依据、数值冲突或需要核图的项目仍需回查，流程通过不保证每条结论正确。
+- **把视频放进指定章节**。进入「资料管理」中的目标文件夹，点击「视频下载」，粘贴整段 B 站分享文字，或把链接拖进目录。程序提取第一个有效的 HTTP(S) 网址。确认链接、保存位置、清晰度和字幕选项后，点击「解析并下载」。仅下载有权保存的内容。
+
 ## 核心特性
 
 - **多格式原生支持**：PDF、PPTX、DOCX、Markdown、TXT、课堂拍照图片（JPG/PNG/WebP），以及可选的本地音视频（MP4/MKV/MP3/M4A 等）。
@@ -26,12 +34,13 @@
   1. 纯代码一轮异常预检（拦截空白、复读循环、括号失衡）；
   2. PDF 原生非乱码文本层异构交叉验证（0 GPU 拦截漏段/漏数）；
   3. 视觉定向找茬 + 合并异色重点提取（省掉第 3 遍视觉推理，输出量减少 3–5 倍）。
-- **三档智能路由（省 token 不漏重点）**：
-  - **单点查证（`search`）**：BM25 + BGE-M3 混合检索 + BGE-reranker 重排。
-  - **轻全量直读（`read_pages`）**：单章/单份 15–250 页讲义顺序直读 + 仅对风险页单轮看原图，性价比最高。
-  - **重全量建档（`full_start`）**：支持 `balanced`（首轮已看图正常页免重复看图）与 `strict`（逐页两轮看原图），支持持久化知识卡、`guide_save` 防遗漏核查与断点续跑。
+- **查证与归纳**。单点问题用 `search`，通过 BM25、BGE-M3 和重排定位原件。整理资料从 `summary_plan` 开始，可手动选档或自动判断。
+  - **自动判断**根据目标、章节、公式和图形安排深度。混合课程共用任务，普通单元可简记，复杂内容建卡，高风险可视页两轮核图。
+  - **轻量直读**按顺序读完整个指定范围，生成主题清单，提示可能遗漏的章节。
+  - **深度全量**支持连续推导共享一段讲解，同时保留每页知识点、公式和疑点。
+  - **严格全图**对可视页逐页两轮核图，第二轮对照原件查找遗漏和冲突。纯文字按段、媒体按时间轴处理。
 - **硬件自适应与首次启动下载引导**：自动检测本机 GPU 显存与内存（`L2` 10 GB+ 推荐 `Qwen3.5-9B`、`L1` 6–8 GB 推荐 `Qwen3.5-4B`、`L0` 核显/无独显推荐纯本地检索 + 云端看图），支持手动覆盖与首次启动一键后台断点续传下载（支持国内镜像加速）。
-- **开箱即用三栏桌面管理中心**：Layout A 三栏工作台 + 原生浅色/暗色模式、侧边非阻塞文档预览抽屉、分级目录浏览器、单条总进度展示、傻瓜式「输出样式」向导（分析模式 / 总结范围 / 保存格式 / 详略与风格偏好）、本地加密记忆与经验库。
+- **开箱即用三栏桌面管理中心**：Layout A 三栏工作台 + 原生浅色/暗色模式、侧边非阻塞文档预览抽屉、分级目录浏览器、单条总进度展示、归纳设置（资料范围、自定义要求、课程偏好和分析模式）、本地加密记忆与经验库。
 
 ---
 
@@ -98,7 +107,10 @@ AnchorRAG/
 ├── control.py              # 本地桌面管理中心后端（仅 127.0.0.1）
 ├── idle_index.py           # 低负载空闲自动索引守护进程
 ├── record_viewer.py        # 本地加密记忆与经验查看器
-├── library3.py             # read_pages 轻全量与 full_* 重全量任务引擎
+├── summary_flow.py         # 归纳计划与交付检查
+├── fact_review.py          # 在计划范围内逐条核查断言
+├── page_reader.py          # 轻量直读与页段定位
+├── library3.py             # full_* 任务、知识卡与报告
 ├── pages3.py               # 文档解析、纯文本快路径与零 GPU 视觉线索预扫
 ├── localvision.py          # 本地 llama-server 视觉推理调度
 ├── rounds.py               # 三杠杆二次复查（规则预检 / PDF 异构校验 / 定向找茬）

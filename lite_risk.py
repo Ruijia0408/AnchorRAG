@@ -92,8 +92,10 @@ def grade(conn, uid: str, text: str, flags: list[str], dec: dict) -> tuple[str, 
     if dec['action'] == 'local':
         return 'pending', ''
     if dec['action'] != 'image':
-        return 'R0', ''
+        return dec.get('formula_level', 'R0'), dec.get('reason', '')
     why = dec['reason']
+    if dec.get('formula_level') == 'R3':
+        return 'R3', why
     stripped = text.strip()
     if dec['basis'] in ('核验失败', '提取失败') or not stripped or _RE_EMPTY_TAG.search(text):
         return 'R3', '缺少可靠正文'

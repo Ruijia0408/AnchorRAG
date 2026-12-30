@@ -79,7 +79,7 @@ _RE_HEX64 = re.compile(r'^[a-f0-9]{64}$')
 _RE_BAD_SEG = re.compile(r'[<>:"\\|?*\x00-\x1f]')
 
 STATIC_FILES = {
-    'index.html', 'app.js', 'layouts.js', 'theme-boot.js',
+    'index.html', 'studio.js', 'app.js', 'layouts.js', 'theme-boot.js',
     'style.css', 'v6.css', 'icons.js', 'logo.svg',
     'inbox.svg', 'manual.svg', 'manifest.json',
 }
@@ -165,7 +165,10 @@ def visual_stats() -> dict:
     if not DB_PATH.exists():
         return {'total': 0, 'done': 0, 'pending': 0, 'failed': 0, 'risk': 0, 'verified': 0}
     with open_db(DB_PATH, readonly=True, timeout=4.0) as db:
-        return structure.stats(db)
+        stats = structure.stats(db)
+        pending, covered, _ = _review_pages(db)
+        stats.update(review_pending=len(pending), review_covered=len(covered))
+        return stats
 
 
 _watch = None
@@ -297,7 +300,7 @@ def sync_busy() -> bool:
         return False
 
 
-def monitor() -> dict:
+def monitor(*, brief=False) -> dict:
     status = bg.get('status.json')
     pid = bg.get('monitor.json').get('pid')
     try:
@@ -306,7 +309,11 @@ def monitor() -> dict:
         live = False
     paused = bg.FLAG.exists()
     busy = bool(manual.get('running')) or sync_busy()
+    if status.get('phase') and not psutil.pid_exists(status.get('pid') or -1):
+        status = {}
     state = '处理中' if busy else '监视器未运行' if not live else '已手动暂停' if paused else status.get('state', '等待检测')
+    if brief:
+        return dict(state=state, live=live, paused=paused, busy=busy, info=status)
     return {
         'state': state, 'live': live, 'paused': paused, 'busy': busy,
         'info': status, 'ac': bg.ac(), 'idle': bg.idle(),
@@ -849,14 +856,17 @@ def index_run(retry=False) -> None:
     def gate(p, n, t, pg):
         if bg.FLAG.exists():
             raise InterruptedError('用户已暂停')
-        if pg:
-            manual.update(current=n, total=t, file=p.name, page=pg, phase=getattr(gate, 'phase', '资料处理'))
+        if t or pg:
+            gate.progress(getattr(gate, 'phase', '资料处理'), p, n, t, pg)
 
+    gate.progress = bg.Progress(manual)
+    gate.progress.stage('准备处理')
     try:
         import rag
 
         with open_db(DB_PATH, timeout=30.0) as c:
             warnings = rag.sync(c, gate=gate, vision=True, retry=retry)
+            gate.progress.stage('检查处理结果')
             checked = bg.quality(c, gate)
             bg.write('quality.json', checked)
             bg.write('warnings.json', {'warnings': warnings})
@@ -888,33 +898,99 @@ def stamp() -> list[str]:
     return sig
 
 
+def _review_pages(db):
+    """Keep raw OCR flags separate from outstanding same-version document checks."""
+    pending, covered, files = {}, {}, {}
+    if not all(table_exists(db, t) for t in ('source_page','outline','second_pass')):
+        return pending, covered, 0
+
+    def local(path):
+        if path not in files:
+            p = Path(path)
+            files[path] = p.relative_to(DOC).as_posix() if (
+                p.is_relative_to(DOC) and p.is_file() and p.resolve().is_relative_to(DOC.resolve())) else None
+        return files[path]
+
+    for path, page, uid, h, state, reason, audit, flags, ts, updated in db.execute("""
+        select sp.path,sp.page,sp.uid,sp.h,o.state,o.reason,s.state,s.flags,s.ts,o.updated
+        from source_page sp join outline o using(uid)
+        left join second_pass s on s.uid=sp.uid and s.version=o.updated
+        where sp.visual=1 and (o.state='failed' or (o.state='candidate' and s.state in ('risk','failed')))
+    """):
+        rel = local(path)
+        if not rel:
+            continue
+        if state == 'failed':
+            kind, msg = 'extract_failed', reason or '视觉提取失败'
+        elif audit == 'failed':
+            kind, msg = 'audit_failed', flags or '核验异常'
+        else:
+            kind, msg = 'risk', flags or '机器识别疑点'
+        pending[rel,page] = (kind, msg, uid, h, max(ts or 0, (updated or 0)/1_000_000))
+    raw = len(pending)
+    if not all(table_exists(db, t) for t in ('unit','job','summary_depth','course_final')):
+        return pending, covered, raw
+
+    import course5
+    import source
+    valid, hashes, seen = {}, {}, set()
+    for name, page, h, uid, job, checked, review, strict, doubts, sig, created, indexed in db.execute("""
+        select u.name,u.page,u.h,u.uid,u.j,u.checked,u.review,coalesce(d.tier,j.mode)='strict',
+               json_extract(u.card,'$.doubts'),f.signature,f.created,sp.uid
+        from unit u join job j on j.id=u.j
+        left join course_final f on f.j=u.j
+        left join summary_depth d on d.j=u.j and d.n=u.n
+        left join source_page sp on sp.path=?||u.name and sp.page=u.page and sp.h=u.h
+        where u.card is not null and u.route='image' and u.reuse=0 and u.alias is null
+        order by u.rowid desc
+    """, (str(DOC)+os.sep,)):
+        if (name,h,page) in seen:
+            continue
+        seen.add((name,h,page))
+        if not sig or not checked or not uid or (indexed and uid!=indexed):
+            continue
+        path = DOC / name
+        rel = local(str(path))
+        if not rel:
+            continue
+        if name not in hashes:
+            try:
+                hashes[name] = source.key(path)
+            except OSError:
+                hashes[name] = None
+        if hashes[name]!=h:
+            continue
+        if job not in valid:
+            valid[job] = course5.signature(db,job)==sig
+        if not valid[job]:
+            continue
+        k = rel,page
+        flag = pending.get(k)
+        if flag and (flag[2]!=uid or flag[3]!=h or flag[0]!='risk'):
+            continue
+        if (doubts or '').strip():
+            pending[k] = ('doubt', doubts, uid, h, created)
+        elif strict and review and flag and created and created>=flag[4]:
+            covered[k] = pending.pop(k)
+    return pending, covered, raw
+
+
 def _quality_report() -> dict:
     data = bg.get('quality.json')
     items: dict[str, dict] = {}
+    pending, covered, raw = {}, {}, 0
     if DB_PATH.exists():
-        sql = """
-            select sp.path,sp.page,o.state as o_state,o.reason as o_reason,
-                   s.state as s_state,s.flags as s_flags
-            from source_page sp join outline o using(uid)
-            left join second_pass s on s.uid=sp.uid and s.version=o.updated
-            where sp.visual=1 and (o.state='failed' or (o.state='candidate' and s.state in ('risk','failed')))
-            order by sp.path,sp.page
-        """
-        doc_resolved = DOC.resolve()
-        for row in rows('knowledge.sqlite', sql):
-            rp = Path(row['path'])
-            if not rp.is_file() or not rp.resolve().is_relative_to(doc_resolved):
-                continue
-            rel = rp.relative_to(DOC).as_posix()
-            if row['o_state'] == 'failed':
-                kind, reason = 'extract_failed', row['o_reason'] or '视觉提取失败'
-            elif row['s_state'] == 'failed':
-                kind, reason = 'audit_failed', row['s_flags'] or '核验超长，需核对原图'
-            else:
-                kind, reason = 'risk', row['s_flags'] or '检出疑点，需核对原图'
-            bucket = items.setdefault(rel, {'id': digest_id(rel), 'file': rel, 'failed': 0, 'risk': 0, 'pages': []})
-            bucket['risk' if kind == 'risk' else 'failed'] += 1
-            bucket['pages'].append({'page': row['page'], 'kind': kind, 'reason': reason[:80]})
+        with open_db(DB_PATH, readonly=True, timeout=4.0) as db:
+            pending, covered, raw = _review_pages(db)
+    for records, field in ((pending,'pages'),(covered,'covered')):
+        for (rel,page), (kind,reason,*_) in sorted(records.items()):
+            bucket = items.setdefault(rel, {'id': digest_id(rel), 'file': rel, 'failed': 0, 'risk': 0,
+                                            'pages': [], 'covered': []})
+            if field=='pages':
+                bucket['risk' if kind in ('risk','doubt') else 'failed'] += 1
+            bucket[field].append({'page': page, 'kind': kind, 'reason': reason[:500]})
+    data.update(machine_total=raw, covered_total=len(covered),
+                card_doubts=sum(v[0]=='doubt' for v in pending.values()))
     groups = sorted(items.values(), key=lambda x: (-(x['failed'] + x['risk']), x['file']))
     data.update(
         live_groups=groups,
@@ -1103,9 +1179,10 @@ def _handle_index(_d: dict) -> dict:
             raise ValueError('已有索引任务正在运行')
         if bg.FLAG.exists():
             raise ValueError('请先恢复后台处理')
-        manual.update(running=True, message='正在更新', current=0, file='', warnings=[])
+        manual.update(running=True, message='正在更新', current=0, total=0, file='', warnings=[],
+                      phase='准备处理', page=0, pages=0, step='', started=time.time(), updated=time.time())
         threading.Thread(target=index_run, args=(_d.get('retry') is True,), daemon=True).start()
-    return manual
+    return manual.copy()
 
 
 def _send_to_recycle_bin(path: Path) -> None:
@@ -1253,11 +1330,13 @@ def dispatch(action: str, d: dict):
     if action == 'home':
         return overview()
     if action == 'pulse':
+        if d.get('brief'):
+            return {'manual': manual.copy(), 'monitor': monitor(brief=True)}
         return {
             'signature': stamp(), 'update': update_snapshot(), 'visual': visual_stats(), 'monitor': monitor(),
             'indexed': count('knowledge.sqlite', 'stamp'),
             'chunks': count('knowledge.sqlite', 'origin') + count('knowledge.sqlite', 'branch'),
-            'manual': manual, 'download': dl_snapshot(), 'files': len(inventory()),
+            'manual': manual.copy(), 'download': dl_snapshot(), 'files': len(inventory()),
         }
     if action == 'videoFrame':
         return _handle_video_frame(d)
@@ -1323,6 +1402,12 @@ def dispatch(action: str, d: dict):
         destination.mkdir(parents=True, exist_ok=True)
         os.startfile(str(destination))
         return {}
+    if action == 'studio':
+        import study_studio
+        if d.get('op') in ('save','delete','course','recent'):
+            with LOCK:
+                return study_studio.dispatch(d)
+        return study_studio.dispatch(d)
     if action == 'saveStyle':
         import library3
 
@@ -1539,7 +1624,7 @@ def main() -> None:
             webbrowser.open(url)
     server.timeout = 1
     next_backup = next_check = 0
-    while time.monotonic() - LAST < 300 or manual['running'] or dl_snapshot()['running'] or UPDATE_JOB.locked() or BACKUP_JOB.locked():
+    while time.monotonic() - LAST < 300 or _busy() or UPDATE_JOB.locked():
         if '--test' not in sys.argv and time.monotonic() >= next_check:
             schedule_update()
             next_check = time.monotonic() + 30

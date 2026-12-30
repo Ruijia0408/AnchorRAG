@@ -1,6 +1,8 @@
 """Document file discovery, hashing, conversion, and page rendering."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import hashlib
 import io
@@ -8,6 +10,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import uuid
 from pathlib import Path
 
@@ -31,23 +34,45 @@ def natural(value) -> list:
 
 
 def files(folder: Path | None = None) -> list[Path]:
+    return _discover(folder, ())[0]
+
+
+def inventory():
+    """One complete snapshot for document indexing and media reconciliation."""
+    from media_v1 import MEDIA
+    return _discover(None, MEDIA)
+
+
+def _discover(folder, media_types):
     if not docs.is_dir():
-        return []
+        if media_types:
+            raise OSError('资料目录不可用，暂停同步')
+        return [], []
     docs_resolved = docs.resolve()
-    found = []
+    found, media = [], []
     # Only traverse the requested course. Preserve paths relative to the library.
     root = docs if folder is None else docs / folder.resolve().relative_to(docs_resolved)
-    entries = (root,) if root != docs and root.is_file() else root.rglob('*')
+
+    def fail(error):
+        raise error
+
+    # rglob suppresses scandir errors. Never reconcile an incomplete full snapshot.
+    if media_types:
+        entries = (base / name for base, _, names in root.walk(on_error=fail) for name in names)
+    else:
+        entries = (root,) if root != docs and root.is_file() else root.rglob('*')
     for p in entries:
-        if p.name.startswith('~$') or p.suffix.lower() not in allowed or not p.is_file():
+        suffix = p.suffix.lower()
+        if p.name.startswith('~$') or (suffix not in allowed and suffix not in media_types):
             continue
         rel = p.relative_to(docs)
         if rel.parts[0].casefold() == '00_自动归类':
             continue
-        if p.resolve().is_relative_to(docs_resolved):
-            found.append(p)
+        regular = stat.S_ISREG(p.stat().st_mode) if media_types else p.is_file()
+        if regular and p.resolve().is_relative_to(docs_resolved):
+            (media if suffix in media_types else found).append(p)
     found.sort(key=natural)
-    return found
+    return found, media
 
 
 def digest(path: Path) -> str:
@@ -97,16 +122,115 @@ def revision(path):
 def key(path: Path) -> str:
     stamp = revision(path)
     if not stamp[-1]:
-        return digest(path)
+        return _verified_digest(path, stamp)
     return cached_key(path, *stamp)
 
 
-@functools.lru_cache(32768)
-def cached_key(path: Path, *stamp) -> str:
+_fingerprints = contextvars.ContextVar('fingerprints', default=None)
+_MIN_PERSIST = 64 * 1024
+
+
+@contextlib.contextmanager
+def fingerprint_session():
+    """Lazily share one disposable SQLite connection per synchronous operation."""
+    if _fingerprints.get() is not None:
+        yield
+        return
+    state = {}
+    token = _fingerprints.set(state)
+    try:
+        yield
+    finally:
+        _fingerprints.reset(token)
+        if state.get('db') is not None:
+            with contextlib.suppress(sqlite3.Error):
+                state['db'].close()
+
+
+def _fingerprint_db():
+    state = _fingerprints.get()
+    if 'db' not in state:
+        state['db'] = None
+        db = sqlite3.connect(cache / 'fingerprints-v1.sqlite', timeout=0.05, isolation_level=None)
+        try:
+            db.execute('pragma trusted_schema=off')
+            db.execute('pragma journal_mode=wal')
+            db.execute('pragma synchronous=normal')
+            db.execute('create table if not exists fingerprint(path_id blob primary key, version blob, digest text, check_sum blob)')
+        except sqlite3.Error:
+            db.close()
+            raise
+        state['db'] = db
+    return state['db']
+
+
+def _local_identity(path, stamp, stack):
+    """Only trust a stable file on a fixed NTFS volume, with no active writer."""
+    import ctypes
+    import win32file
+    try:
+        handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
+                                      None, win32file.OPEN_EXISTING, 0, None)
+        stack.callback(handle.Close)
+        final = win32file.GetFinalPathNameByHandle(handle, 0).removeprefix('\\\\?\\')
+        if os.path.normcase(final) != os.path.normcase(str(path)):
+            return None
+        if win32file.GetDriveType(path.anchor) != win32file.DRIVE_FIXED:
+            return None
+        fs = ctypes.create_unicode_buffer(32)
+        if not ctypes.windll.kernel32.GetVolumeInformationByHandleW(
+                ctypes.c_void_p(int(handle)), None, 0, None, None, None, fs, len(fs)) or fs.value != 'NTFS':
+            return None
+        info = win32file.GetFileInformationByHandle(handle)
+        if ((info[8] << 32) | info[9]) != stamp[3] or revision(path) != stamp:
+            return None
+        return info[4]
+    except (OSError, win32file.error):
+        return None
+
+
+def _verified_digest(path, stamp):
     value = digest(path)
     if revision(path) != stamp:
         raise OSError('读取期间原件已变化，请重试')
     return value
+
+
+@functools.lru_cache(32768)
+def cached_key(path: Path, *stamp) -> str:
+    # For tiny files a sequential read is cheaper than a second metadata probe.
+    if (os.name != 'nt' or stamp[1] < _MIN_PERSIST or not all(stamp[2:])
+            or not path.is_relative_to(docs) or '..' in path.parts):
+        return _verified_digest(path, stamp)
+    with fingerprint_session(), contextlib.ExitStack() as guard:
+        volume = _local_identity(path, stamp, guard)
+        if not volume:
+            guard.close()
+            return _verified_digest(path, stamp)
+        path_id = hashlib.sha256(os.fsencode(path)).digest()
+        version = hashlib.sha256(repr((volume, stamp)).encode()).digest()
+
+        def checksum(value):
+            return hashlib.sha256(path_id + version + value.encode()).digest()
+
+        try:
+            db = _fingerprint_db()
+            if db is not None:
+                row = db.execute('select digest,check_sum from fingerprint where path_id=? and version=?',
+                                 (path_id, version)).fetchone()
+                if (row and isinstance(row[0], str) and re.fullmatch('[0-9a-f]{64}', row[0])
+                        and checksum(row[0]) == row[1] and revision(path) == stamp):
+                    return row[0]
+        except sqlite3.Error:
+            db = None
+        # Don't hold a deny-write handle across a potentially long content read.
+        guard.close()
+        value = _verified_digest(path, stamp)
+        if db is not None:
+            with contextlib.suppress(sqlite3.Error):
+                db.execute('insert or replace into fingerprint values(?,?,?,?)',
+                           (path_id, version, value, checksum(value)))
+        return value
 
 
 def atomic(path: Path, data: bytes) -> None:
@@ -169,10 +293,15 @@ def count(path: Path) -> int:
     return max(1, (len(text(path)) + 3499) // 3500)
 
 
+def render_pixmap(page, size: int):
+    """Use identical scaling for PNG evidence and in-memory page fingerprints."""
+    scale = size / max(page.rect.width, page.rect.height)
+    return page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+
+
 def render_page_obj(page, size: int = 1800) -> bytes:
     """Render an already-opened PyMuPDF page object to PNG bytes."""
-    scale = size / max(page.rect.width, page.rect.height)
-    return page.get_pixmap(matrix=fitz.Matrix(scale, scale)).tobytes('png')
+    return render_pixmap(page, size).tobytes('png')
 
 
 def render(path: Path, page_no: int, size: int = 1800) -> bytes:

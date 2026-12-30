@@ -314,7 +314,17 @@ def assess(q, result):
 def prepare(q,result):
     hits=result['hits']
     for n,h in enumerate(hits,1):h['source_id']=f'S{n}'
+    import policy
     result['answer_guide']=GUIDE
+    candidates = hits + result.get('structures', []) + result.get('knowledge', []) + result.get('context', [])
+    for h in candidates:
+        level = policy.formula_risk(h.get('text') or h.get('structure') or h.get('model_note') or '')
+        if level:
+            h['formula_level'] = level
+            if level == 'R3':
+                h['formula_review'] = True
+    if any(h.get('formula_level') for h in candidates):
+        result['answer_guide'] += policy.FORMULA_GUIDE
     result['evidence']=evidence_check(q,result)
     if result['evidence']['status']=='needs_review':
         result.setdefault('warnings',[]).append(INSUFFICIENT)

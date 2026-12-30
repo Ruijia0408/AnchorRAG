@@ -24,7 +24,7 @@
       btnEl.innerHTML = theme === 'dark' ? SUN_SVG : MOON_SVG;
       btnEl.title = theme === 'dark' ? '切换浅色模式' : '切换暗色模式';
     }
-    if (typeof key !== 'undefined' && key) api('theme', { dark: theme === 'dark' }).catch(() => {});
+    if (typeof key !== 'undefined' && key && !location.hash) api('theme', { dark: theme === 'dark' }).catch(() => {});
   }
 
   function ensureDrawer() {
@@ -53,43 +53,6 @@
     drawerDoc = null;
   }
 
-  function openQuickCmdDrawer(courseKey) {
-    if (!styleDraft) styleDraft = Object.assign(STYLE_DEFAULT(), structuredClone(D.style || {}));
-    const libs = shelves();
-    if (courseKey) styleCourse = courseKey;
-    else if (!styleCourse && libs.length) styleCourse = libs[0][0];
-    const s = styleDraft;
-    openDrawer(
-      '快捷生成整理指令',
-      `<label style="margin-top:0">目标知识库</label>
-       <select id="drCourse" style="width:100%">${libs.length ? opts(libs, styleCourse) : '<option value="">当前资料</option>'}</select>
-       <label>总结范围</label>
-       <input id="drScope" value="${esc(s.scope || '全部内容')}" placeholder="例如：全部内容 / 第 1-3 章">
-       <label>分析模式</label>
-       <select id="drMode" style="width:100%">${opts(STYLE_MODE.map(x => [x[0], x[0]]), s.mode || '自动判断')}</select>
-       <label>保存格式</label>
-       <select id="drFormat" style="width:100%">${opts(STYLE_FORMAT.map(x => [x[0], x[0]]), s.format || 'Markdown 文件 (.md)')}</select>
-       <pre class="promptPreview" id="drPreview">${esc(buildPromptText(s, styleCourse))}</pre>`,
-      `<button type="button" class="white" id="drFullStyle">更多样式</button><button type="button" class="green" id="drCopy">${I('copy', 'sm')}一键复制指令</button>`
-    );
-    const sync = () => {
-      if ($('#drCourse')) styleCourse = $('#drCourse').value;
-      styleDraft.scope = $('#drScope').value;
-      styleDraft.mode = $('#drMode').value;
-      styleDraft.format = $('#drFormat').value;
-      $('#drPreview').textContent = buildPromptText(styleDraft, styleCourse);
-    };
-    for (const id of ['drCourse', 'drScope', 'drMode', 'drFormat']) {
-      const el = $('#' + id);
-      if (el) el.oninput = el.onchange = sync;
-    }
-    $('#drCopy').onclick = async () => {
-      await navigator.clipboard.writeText(buildPromptText(styleDraft, styleCourse));
-      say('已复制整理指令');
-    };
-    $('#drFullStyle').onclick = () => { closeDrawer(); go('style'); };
-  }
-
   async function openDocDrawer(id, page = 1) {
     const f = files.get(id);
     if (!f) return baseOpenDoc(id, page, false);
@@ -110,7 +73,7 @@
       const pages = d.total || 1;
       const imgHtml = d.visual ? '<img class="drawerImg" id="drawerPreviewImg" alt="正在加载原图">' : '';
       const o = d.outline;
-      const status = o?.state === 'verified' ? chip('已核对') : o?.audit === 'risk' ? chip('需回查原图', 'neutral') : o?.state === 'candidate' ? chip('已结构化') : '';
+      const status = o?.state === 'verified' ? chip('已核对') : o?.audit === 'risk' ? chip('机器识别疑点', 'neutral') : o?.state === 'candidate' ? chip('已结构化') : '';
       const textBody = o?.body
         ? `<div class="outline gap"><div class="between"><b>本地结构大纲</b>${status}</div><div class="tree">${esc(o.body)}</div></div>`
         : d.text ? `<div class="outline gap"><b>提取正文</b><div class="tree">${esc(d.text)}</div></div>` : '<p class="sub gap">当前页暂无已提取文本</p>';
@@ -158,8 +121,7 @@
 
   function renderWorkbench(k, position) {
     const libs = shelves();
-    const { pct, badge } = progressInfo();
-    const reviewCount = (D.visual.risk || 0) + (D.visual.failed || 0);
+    const reviewCount = D.visual.review_pending ?? ((D.visual.risk || 0) + (D.visual.failed || 0));
     const sideCourses = libs.map(([ck, name]) => {
       const cnt = D.files.filter(x => x.shelf === ck).length + C().media.filter(m => m.path.startsWith(ck + '/')).length;
       const on = k === 'docs' && dirPath.split('/')[0] === ck;
@@ -188,14 +150,11 @@
         <div class="wbFoot">
           <div id="wbUpdateSlot"></div>
           <div id="wbDlSlot"></div>
-          <button type="button" class="wbMiniProg" data-do="progress">
-            <div class="between"><span>${esc(badge)}</span><b>${pct}%</b></div>
-            <span class="track"><i style="width:${pct}%"></i></span>
-          </button>
+          <button type="button" class="wbMiniProg" id="workMini" data-do="progress" aria-label="查看处理进度">${compactWork()}</button>
           <div class="wbNav">
             <button type="button" class="wbItem" data-do="inbox">${I('inbox', 'sm')}投递箱<span class="wbCnt">${C().inbox.length}</span></button>
             <button type="button" class="wbItem" data-do="health">${I('eye', 'sm')}待回查<span class="wbCnt">${reviewCount}</span></button>
-            <button type="button" class="wbItem ${k === 'style' ? 'on' : ''}" data-do="go" data-v="style">${I('notebook-pen', 'sm')}输出样式</button>
+            <button type="button" class="wbItem ${k === 'style' ? 'on' : ''}" data-do="go" data-v="style">${I('notebook-pen', 'sm')}归纳设置</button>
             <button type="button" class="wbItem ${k === 'settings' ? 'on' : ''}" data-do="go" data-v="settings">${I('settings-2', 'sm')}系统设置</button>
           </div>
         </div>
@@ -240,6 +199,7 @@
   window.go = function (k, position=null) {
     ensureDrawer();
     hideMenu();
+    if(view==='docs'&&k==='style'&&dirPath)styleCourse=dirPath.split('/')[0];
     if(view==='docs' && k!=='docs') { reader=null;listObserver?.disconnect();picked.clear(); docSearch=docStatus=''; }
     if(view==='docs' && drawerEl?.classList.contains('open')) closeDrawer();
     view = k;
@@ -257,7 +217,8 @@
     const btnEl = e.target.closest('[data-do="quickCmdDrawer"]');
     if (btnEl) {
       e.stopImmediatePropagation();
-      openQuickCmdDrawer(btnEl.dataset.k || current);
+      styleCourse=btnEl.dataset.k||current||'';
+      go('style');
     }
   }, true);
 

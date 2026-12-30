@@ -23,6 +23,99 @@ class SearchPerformance(unittest.TestCase):
             cache.cache_clear()
             self.addCleanup(cache.cache_clear)
 
+    def fingerprint_fixture(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        docs = root / 'Documents'
+        docs.mkdir()
+        self.enterContext(patch.multiple(source, docs=docs, cache=root))
+        p = docs / 'large.pdf'
+        p.write_bytes(b'A' * 131072)
+        return p
+
+    @unittest.skipUnless(os.name == 'nt', 'local NTFS cache')
+    def test_disk_fingerprint_rechecks_replacement_and_preserved_mtime(self):
+        import time
+        p = self.fingerprint_fixture()
+        first = source.key(p)
+        source.cached_key.cache_clear()
+        with patch.object(source, 'digest', wraps=source.digest) as read:
+            self.assertEqual(source.key(p), first)
+            read.assert_not_called()
+        t = p.stat().st_mtime_ns
+        time.sleep(.02)
+        p.write_bytes(b'B' * 131072)
+        os.utime(p, ns=(t, t))
+        source.cached_key.cache_clear()
+        self.assertEqual(source.key(p), source.digest(p))
+        other = p.with_name('new.pdf')
+        other.write_bytes(b'C' * 131072)
+        os.utime(other, ns=(t, t))
+        other.replace(p)
+        source.cached_key.cache_clear()
+        self.assertEqual(source.key(p), source.digest(p))
+
+    @unittest.skipUnless(os.name == 'nt', 'local NTFS cache')
+    def test_broken_fingerprints_fall_back_to_content(self):
+        p = self.fingerprint_fixture()
+        expected = source.key(p)
+        db = source.cache / 'fingerprints-v1.sqlite'
+        with closing(sqlite3.connect(db)) as c, c:
+            c.execute('update fingerprint set digest=?', ('0' * 64,))
+        for broken_db in (False, True):
+            if broken_db:
+                db.write_bytes(b'broken database' * 200)
+            source.cached_key.cache_clear()
+            with patch.object(source, 'digest', wraps=source.digest) as read:
+                self.assertEqual(source.key(p), expected)
+                read.assert_called_once_with(p)
+
+    @unittest.skipUnless(os.name == 'nt', 'local NTFS cache')
+    def test_writer_and_busy_cache_do_not_override_original(self):
+        p = self.fingerprint_fixture()
+        expected = source.key(p)
+        source.cached_key.cache_clear()
+        with p.open('r+b'), patch.object(source, 'digest', wraps=source.digest) as read:
+            self.assertEqual(source.key(p), expected)
+            read.assert_called_once_with(p)
+        with closing(sqlite3.connect(source.cache / 'fingerprints-v1.sqlite')) as c:
+            c.execute('begin immediate')
+            p.write_bytes(b'z' * 131073)
+            source.cached_key.cache_clear()
+            self.assertEqual(source.key(p), source.digest(p))
+            c.rollback()
+        source.cached_key.cache_clear()
+        self.assertEqual(source.key(p), source.digest(p))
+
+    def test_untrusted_metadata_and_unstable_content(self):
+        p = self.fingerprint_fixture()
+        with patch.object(source, 'change_time', return_value=None), \
+                patch.object(source, 'digest', wraps=source.digest) as read:
+            self.assertEqual(source.key(p), source.key(p))
+            self.assertEqual(read.call_count, 2)
+        original = source.digest
+        def mutate(path):
+            h = original(path)
+            path.write_bytes(b'changed')
+            return h
+        with patch.object(source, '_local_identity', return_value=None), \
+                patch.object(source, 'digest', side_effect=mutate), self.assertRaises(OSError):
+            source.key(p)
+        self.assertFalse((source.cache / 'fingerprints-v1.sqlite').exists())
+
+    def test_single_inventory_matches_documents_and_media(self):
+        p = self.fingerprint_fixture()
+        for name in ('A/2.txt', 'A/10.txt', 'A/m.mp4', 'A/n.srt', '~$tmp.pdf',
+                     '00_自动归类/x.txt', '00_自动归类/x.mp4', '~$tmp.wav'):
+            file = source.docs / name
+            file.parent.mkdir(exist_ok=True)
+            file.touch()
+        documents, media = source.inventory()
+        self.assertEqual(documents, source.files())
+        self.assertEqual(documents, [source.docs/'A/2.txt', source.docs/'A/10.txt', p])
+        self.assertEqual(media, [source.docs/'A/m.mp4'])
+
     def test_same_size_in_place_edit_with_preserved_timestamp(self):
         import time
         with tempfile.TemporaryDirectory() as tmp:

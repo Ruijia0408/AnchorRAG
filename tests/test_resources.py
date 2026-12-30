@@ -19,6 +19,46 @@ except ImportError:
 
 @unittest.skipIf(rag is None, 'requires retrieval dependencies')
 class ResourceTests(unittest.TestCase):
+    def test_progress_keeps_task_clock_and_resets_file_details(self):
+        import idle_index as idle
+        current = {}
+        progress = idle.Progress(current)
+        path = idle.DOCS / 'course' / 'sample.pdf'
+        progress.pages = 96
+        progress.step = '提取页面'
+        progress('建立文档索引', path, 1, 2, 8)
+        self.assertEqual(current['file'], str(path.relative_to(idle.DOCS)))
+        self.assertEqual((current['current'], current['total'], current['page'], current['pages']), (1, 2, 8, 96))
+        initial = current.copy()
+        progress('建立文档索引', path, 1, 2, 8)
+        self.assertEqual(current, initial)
+        progress.stage('独立复查')
+        self.assertEqual(current['started'], initial['started'])
+        self.assertEqual((current['page'], current['pages'], current['file'], current['step']), (0, 0, '', ''))
+
+    def test_idle_progress_throttles_writes_but_reports_new_stage(self):
+        import idle_index as idle
+        path = idle.DOCS / 'clip.mp4'
+        with patch.object(idle, 'status') as write, patch.object(idle.time, 'monotonic', return_value=12):
+            report = idle.Progress()
+            report.stage('筛选关键帧')
+            report('筛选关键帧', path, 1, 90, 1)
+            report('筛选关键帧', path, 2, 90, 1)
+            self.assertEqual(write.call_count, 2)
+            report('识别视频画面', path, 1, 6, 1)
+            self.assertEqual(write.call_args.kwargs['total'], 6)
+            self.assertEqual(write.call_args.kwargs['phase'], '识别视频画面')
+
+    def test_brief_pulse_omits_inventory_and_copies_state(self):
+        import control
+        with patch.object(control, 'inventory', side_effect=AssertionError('unnecessary scan')), \
+                patch.object(control, 'manual', {'running': True, 'page': 3}):
+            result = control.dispatch('pulse', {'brief': True})
+            control.manual['page'] = 4
+            self.assertEqual(result['manual']['page'], 3)
+            self.assertTrue(result['monitor']['busy'])
+            self.assertNotIn('visual', result)
+
     def test_lru_and_memory_budget(self):
         with closing(sqlite3.connect(':memory:')) as db, patch.object(rag, '_IDX_CACHE', {}):
             structure.schema(db)

@@ -9,18 +9,23 @@ import json
 import re
 import sqlite3
 import time
+import uuid
 import zlib
 
 from mcp.server.mcpserver import Image as Picture
 
 from dbcore import DB_PATH, REPORTS, connect, norm_alnum, table_exists
 import catalog
+import adaptive_summary as adaptive
 import course5
-import lite_risk
+import page_reader
+from page_reader import collapse_ranges as _collapse_ranges
 from pages3 import *  # noqa: F401,F403 — preserve exports
 import policy
 import rounds
 import structure
+import summary_validation as validation
+from summary_validation import citation_ranges, _RE_CITED_PAGE, _norm_text  # legacy exports
 import usage3
 import visual_cache
 
@@ -33,12 +38,6 @@ _RE_CONTINUATION = re.compile(
     r'\b(?:previous|preceding)\s+(?:page|equation|figure|table|example|section)\b',
     re.I,
 )
-_RE_STRIP_PREFIX = re.compile(
-    r'^(?:[一二三四五六七八九十]+、|\d+[.、]|[①②③④⑤⑥⑦⑧⑨⑩]|'
-    r'(?:出处与原文|核心观点|核心论断|本质揭露|原则界定|典范案例|典籍依据|典籍原文|地位|关系|路径|特征|表现|虚伪性表现|道与德的关系|全章结构|全章主旨|三大着力点|修德第三层次)[①②③④⑤⑥⑦⑧⑨⑩\d—\-：:]*)+'
-)
-_RE_CITED_PAGE = re.compile(r'(?:(?<![A-Za-z])[pP]\.?\s*|第\s*|单元\s*|页\s*)(\d{1,4})(?:\s*[-–—~～]\s*(?:[pP]\.?\s*)?(\d{1,4}))?')
-
 DEFAULT_STYLE = {
     'mode': '自动判断',
     'scope': '全部内容',
@@ -47,6 +46,7 @@ DEFAULT_STYLE = {
     'tone': '循序讲解',
     'addons': ['重点标注', '表格对比', '易混辨析', '来源标注'],
     'custom': '',
+    'studio': {},
 }
 
 
@@ -59,9 +59,13 @@ def db():
         if not table_exists(conn, 'video_pick'):
             catalog.schema(conn)
         conn.executescript("""
+        create table if not exists fresh_job(j text primary key);
+        create table if not exists reuse_origin(j text,n int,source_job text,source_unit int,primary key(j,n));
+        create table if not exists summary_depth(j text,n integer,tier text,primary key(j,n));
         create table if not exists job(id text primary key,goal text,mode text,scope text,created int);
         create table if not exists unit(j text,n int,name text,h text,page int,uid text,ph text,route text,why text,review int,alias int,seen int default 0,picture int default 0,card text,checked int default 0,reuse int default 0,primary key(j,n));
         create index if not exists ix_page on unit(uid,checked);
+        create index if not exists ix_review_source on unit(name,h) where reuse=0 and card is not null;
         create table if not exists meter(j text,chars int,images int,px int);
         create table if not exists chapter(j text,first int,last int,title text,body text,primary key(j,first));
         create table if not exists history(j text,n int,ts int,card text);
@@ -116,8 +120,19 @@ def source_path(r) -> Path:
     return p
 
 
-def full_start(scope: str, goal: str, mode: str = 'balanced') -> dict:
-    """全量分析。scope 是相对文件或目录，多个课程时须指定一个课程目录。默认 balanced 按风险选图，strict 逐页看图并二次复核。相同内容和目标恢复任务。先 full_prepare 再 full_read。含音视频时使用本地时间轴，strict 仅对文档逐页看图；blocked 时等待本地处理。"""
+def full_start(scope: str, goal: str, mode: str = '', start_page: int = 1, end_page: int = 0, force_recheck: bool = False) -> dict:
+    """总结先调 summary_plan。直接全量分析时省略模式沿用已保存的严格偏好，轻量偏好须显式覆盖。页码仅限单文档。scope 是相对文件或目录，多个课程时须指定一个课程目录。默认 balanced 按风险选图，strict 逐页看图并二次复核。相同内容和目标恢复任务。默认沿用同版已核知识，要求从头核验传 force_recheck=true。先 full_prepare 再 full_read。含音视频时使用本地时间轴，strict 仅对文档逐页看图；blocked 时等待本地处理。"""
+    return start_course(scope, goal, mode, start_page, end_page, force_recheck=force_recheck)
+
+
+def start_course(scope, goal, mode, start_page, end_page, tiers=None, force_recheck=False):
+    if force_recheck:
+        mode, tiers = 'strict', None
+    if not mode:
+        saved = load_style()['mode']
+        if saved == '轻量直读':
+            raise ValueError('已预设轻量直读，请用 summary_plan 或明确指定全量模式')
+        mode = 'strict' if saved == '严格全图' else 'balanced'
     if mode not in ('balanced', 'strict') or not goal.strip():
         raise ValueError('mode/goal')
     catalog.boundaries(scope)
@@ -135,14 +150,24 @@ def full_start(scope: str, goal: str, mode: str = 'balanced') -> dict:
             raise ValueError('空文档或加密文档 ' + p.name)
         rel_name = str(p.relative_to(docs))
         rows.extend((rel_name, h, i) for i in range(1, k + 1))
+    if start_page != 1 or end_page:
+        if clips or len(documents) != 1 or not 1 <= start_page <= (end_page or len(rows)) <= len(rows):
+            raise ValueError('请限定单文档的有效页码区间')
+        rows = rows[start_page - 1:end_page or None]
     rows.extend(clips)
     if not rows:
         raise ValueError('指定范围没有支持的文件')
 
     clean_goal = goal.strip()
     identity: list = [clean_goal, mode, rows]
+    if tiers:
+        if len(tiers) != len(rows) - len(clips):
+            raise ValueError('资料范围已变化，请重新规划')
+        identity.append(['adaptive-v1', tiers])
     if blocks:
         identity.extend([scope, [x['uid'] for x in blocks.values()]])
+    if force_recheck:
+        identity.append(['fresh', uuid.uuid4().hex])
     j = sha(packed(identity))[:20]
 
     with db() as c:
@@ -151,6 +176,11 @@ def full_start(scope: str, goal: str, mode: str = 'balanced') -> dict:
             'insert or ignore into unit(j,n,name,h,page) values(?,?,?,?,?)',
             [(j, n, *v) for n, v in enumerate(rows, 1)],
         )
+        if force_recheck:
+            c.execute('insert into fresh_job values(?)', (j,))
+        if tiers:
+            c.executemany('insert or ignore into summary_depth values(?,?,?)',
+                          [(j, i, tier) for i, tier in enumerate(tiers, 1)])
         if blocks:
             course5.attach(c, j, clean_goal, mode, scope, rows, blocks)
 
@@ -160,6 +190,16 @@ def full_start(scope: str, goal: str, mode: str = 'balanced') -> dict:
             answer['local_chapters'] = rounds.guide(c, scope)
     answer['output_style'] = load_style()
     return answer
+
+
+def stale_reuse(c, job):
+    """A revised or reopened source review must not silently certify its copies."""
+    return [r[0] for r in c.execute("""
+        select u.n from reuse_origin o join unit u on u.j=o.j and u.n=o.n
+        left join unit src on src.j=o.source_job and src.n=o.source_unit
+        where u.j=? and u.reuse=1 and (src.checked is not 1 or src.card is not u.card
+              or src.uid is not u.uid or src.h is not u.h or src.name is not u.name or src.page is not u.page)
+        order by u.n""", (job,))]
 
 
 def full_status(job: str) -> dict:
@@ -197,7 +237,10 @@ def full_status(job: str) -> dict:
         data['input'].update(usage3.stats(c, job))
         data['media'] = course5.coverage(c, job)
         prior = c.execute('select signature from course_final where j=?', (job,)).fetchone()
-        data['brief_available'] = bool(prior and prior[0] == course5.signature(c, job))
+        stale = stale_reuse(c, job)
+        if stale:
+            data.update(stale_reuse=stale, action='来源卡片已更新，请对这些单元 revisit 重新核验')
+        data['brief_available'] = bool(not stale and prior and prior[0] == course5.signature(c, job))
         if data['brief_available']:
             try:
                 course5.validate(c, m)
@@ -206,17 +249,69 @@ def full_status(job: str) -> dict:
         return data
 
 
+ReviewedPage = collections.namedtuple('ReviewedPage', 'row strict same_scope image_checked')
+
+
+def reviewed_pages(c, scope_rows, job=''):
+    """Only original evidence can certify a review. Never promote a copied card."""
+    sources, result, seen = {}, {}, set()
+    for name, h in {(v[0], v[1]) for v in scope_rows}:
+        for r in c.execute("""
+            select u.*, f.signature, coalesce(d.tier,t.mode) as depth
+            from unit u join job t on t.id=u.j
+            left join summary_depth d on d.j=u.j and d.n=u.n
+            left join course_final f on f.j=u.j
+            where u.name=? and u.h=? and u.j<>? and u.reuse=0 and u.card is not null
+                  and u.alias is null and u.route in ('image','text')
+            order by u.rowid desc""", (name,h,job)):
+            k = (name,h,r['page'])
+            if k in seen:
+                continue
+            seen.add(k)
+            if not r['checked'] or not r['uid']:
+                continue
+            card = json.loads(r['card'])
+            if card.get('doubts') or not card.get('note'):
+                continue
+            if r['j'] not in sources:
+                valid = bool(r['signature'] and r['signature'] == course5.signature(c,r['j']))
+                same = valid and scope_rows == [tuple(v) for v in c.execute(
+                    'select name,h,page from unit where j=? order by n', (r['j'],))]
+                sources[r['j']] = valid, same
+            valid, same = sources[r['j']]
+            strict = valid and r['depth']=='strict' and r['review']
+            # A balanced image review is sufficient for balanced work only.
+            image_checked = valid and r['route']=='image' and r['review']
+            if card.get('portable') is True or (same and (strict or image_checked)):
+                result[k] = ReviewedPage(r, bool(strict), same, bool(image_checked))
+    return result
+
+
+def _use_review(c, row, old, obj):
+    updated = c.execute("""update unit set uid=?,ph=?,route=?,why=?,review=?,card=?,checked=1,reuse=1
+                           where j=? and n=? and uid is null""",
+                        (obj['uid'], obj['ph'], old['route'], '复用已核知识卡；' + (old['why'] or ''),
+                         old['review'], old['card'], row['j'], row['n']))
+    if updated.rowcount:
+        c.execute('insert or replace into reuse_origin values(?,?,?,?)',
+                  (row['j'],row['n'],old['j'],old['n']))
+    c.commit()
+
+
 def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False) -> dict:
     """千问整页提取和复查。循环至 prepare.pending=0。blocked=true 时保留任务，稍后重试，避免紧密轮询。仅允许直接改用大批原图时传 allow_image_fallback=true。"""
     import vision_session
     vision_session.shutdown()
     with db() as c, Batch() as batch:
         m = manifest(c, job)
-        strict = m['mode'] == 'strict'
+        depths = dict(c.execute('select n,tier from summary_depth where j=?', (job,)))
         rows = c.execute(
             'select * from unit where j=? and uid is null order by n limit ?',
             (job, min(80, max(1, amount))),
         ).fetchall()
+        fresh = c.execute('select 1 from fresh_job where j=?', (job,)).fetchone()
+        scope_rows = [tuple(x) for x in c.execute('select name,h,page from unit where j=? order by n', (job,))]
+        prior_pages = {} if fresh or not rows else reviewed_pages(c, scope_rows, job)
         started = time.monotonic()
         blocked = ''
 
@@ -226,15 +321,24 @@ def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False)
             p = source_path(r)
             obj = extract(p, r['page'])
             uid, n = obj['uid'], r['n']
+            strict = m['mode'] == 'strict' or depths.get(n) == 'strict'
             continuation = bool(_RE_CONTINUATION.search(obj['text']))
+            prior = prior_pages.get((r['name'], r['h'], r['page']))
+            if prior and (uid != prior.row['uid'] or (continuation and not prior.same_scope)):
+                prior = None
+            if (prior and (prior.strict or (not strict and prior.image_checked))
+                    and (not obj['visual'] or prior.row['route'] == 'image')):
+                _use_review(c, r, prior.row, obj)
+                continue
             alias_row = None if strict or continuation else c.execute(
                 'select n from unit where j=? and uid=? and alias is null order by n limit 1',
                 (job, uid),
             ).fetchone()
             alias = alias_row[0] if alias_row else None
-            card = None
             rev = 0
 
+            if alias and depths.get(alias) != depths.get(n):
+                alias = None
             if alias:
                 route = 'duplicate'
                 reasons = [f'同内容，沿用 {alias}']
@@ -292,6 +396,9 @@ def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False)
                     blocked = '待本地核验，保留进度。' + dec['reason']
                     break
                 route = 'text' if dec['action'] == 'text' else 'image'
+                if depths.get(n) == 'lite' and (route == 'image' or dec.get('formula_level') or continuation):
+                    c.execute("update summary_depth set tier='balanced' where j=? and n=?", (job, n))
+                    depths[n] = 'balanced'
                 rev = int(strict or route == 'image' or (not obj['visual'] and bool(mathpat.search(obj['text']))))
                 reasons = [dec['reason'] or dec['basis']]
                 if obj['ph']:
@@ -312,22 +419,18 @@ def full_prepare(job: str, amount: int = 24, allow_image_fallback: bool = False)
                 ):
                     rev = 0
                     reasons.append('对照整图核实差异，仍有疑点请写入 doubts')
+                if dec.get('formula_level'):
+                    reasons.append('公式等级' + dec['formula_level'])
                 if continuation:
                     reasons.append('依赖前文，独立核对适用条件')
-                if not strict and not continuation and route == 'text' and '抽检' not in reasons:
-                    old = c.execute(
-                        'select card from unit where uid=? and name=? and h=? and page=? and checked=1 and card is not null and j<>? order by rowid desc limit 1',
-                        (uid, r['name'], r['h'], r['page'], job),
-                    ).fetchone()
-                    if old:
-                        prior = json.loads(old[0])
-                        if prior.get('portable') and not prior.get('doubts'):
-                            card = old[0]
-                            reasons.append('独立已核知识卡')
+                if not strict and not continuation and route == 'text' and '抽检' not in reasons and dec.get('formula_level') != 'R2':
+                    if prior and prior.row['route']=='text':
+                        _use_review(c, r, prior.row, obj)
+                        continue
 
             c.execute(
-                'update unit set uid=?,ph=?,alias=?,route=?,why=?,review=?,card=?,checked=?,reuse=? where j=? and n=? and uid is null',
-                (uid, obj['ph'], alias, route, '；'.join(reasons), rev, card, int(bool(card)), int(bool(card)), job, n),
+                'update unit set uid=?,ph=?,alias=?,route=?,why=?,review=?,card=null,checked=0,reuse=0 where j=? and n=? and uid is null',
+                (uid, obj['ph'], alias, route, '；'.join(reasons), rev, job, n),
             )
             c.commit()
 
@@ -359,6 +462,7 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
             meter(c, job, result)
             return result
 
+        depths = dict(c.execute('select n,tier from summary_depth where j=?', (job,)))
         clip_cache: dict = {}
         max_items = min(40 if stage == 'outline' else 12, max(amount, 1))
         for r in c.execute('select * from unit where j=? and n>=? order by n', (job, start)):
@@ -383,6 +487,13 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
                 continue
 
             item: dict = {'unit': n, 'file': r['name'], 'page': r['page']}
+            depth = depths.get(n, m['mode'])
+            if depths:
+                item['depth'] = depth
+                if depth == 'lite' and stage == 'analysis':
+                    item['compact'] = '普通正文可只交 unit 和 summary（一句实质要点）；公式、例题或疑点交完整卡'
+            if depth == 'strict':
+                adaptive.review_task(item, stage)
             saved_card = json.loads(r['card']) if r['card'] else None
             if stage in ('outline', 'cards'):
                 item.update(duplicate=r['alias'], topics=saved_card['points'] if saved_card else [])
@@ -394,6 +505,13 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
                     item['doubts'] = saved_card['doubts']
             else:
                 info = extract(p, r['page'])
+                if stage == 'review' and depth == 'strict' and saved_card:
+                    comparison = validation.fact_audit('\n'.join([saved_card['note'], *saved_card['points']]))
+                    if not info.get('bad') and info['text']:
+                        comparison.add(info['text'], dict(unit=n, file=r['name'], page=r['page']))
+                    item['cross_check'] = comparison.result()
+                    item['cross_check']['formula_conflicts'] = policy.changed_equations(
+                        policy.equation_ids(info['text']), '\n'.join(saved_card['formulas']))
                 if r['page'] > 1 and _RE_CONTINUATION.search(info['text']):
                     # A navigation hint, not proof that the antecedent is on that page.
                     prior = c.execute(
@@ -426,6 +544,11 @@ def full_read(job: str, start: int, amount: int = 6, stage: str = 'analysis') ->
                             if info['extra']:
                                 item['notes'] = info['extra']
                         item['verified_outline' if vis['state'] == 'verified' else 'candidate_outline'] = vis['body']
+                match = re.search('公式等级(R[0-3])', r['why'] or '')
+                if match:
+                    item['formula_level'] = match[1]
+                    if match[1] == 'R2' and r['route'] == 'text' and visual(p):
+                        item['formula_context'] = 'reason 填同页消歧原文至少6字；依据不足先 page_image，仍不明标 doubts'
                 if r['why']:
                     item['why'] = r['why']
                 if r['alias']:
@@ -514,10 +637,13 @@ def full_save(
     points = list(dict.fromkeys(x.strip() for x in points if x.strip()))
     if not points and not reason.strip():
         raise ValueError('知识点为空必须写明原因')
+    if any(policy.flat_fractions(f) for f in formulas or []):
+        raise ValueError(policy.FORMULA_GUIDE)
     with db() as c:
         c.execute('begin immediate')
         m = manifest(c, job)
-        strict = m['mode'] == 'strict'
+        strict = m['mode'] == 'strict' or bool(c.execute(
+            "select 1 from summary_depth where j=? and n=? and tier='strict'", (job, unit)).fetchone())
         r = get_unit(c, job, unit)
         p = source_path(r)
         if r['alias'] or not r['uid']:
@@ -537,13 +663,22 @@ def full_save(
             source_text = ' '.join(t[4] for t in x['rows'])
         else:
             source_text = extract(p, r['page'])['text']
+        if strict and is_review and r['route'] != 'media':
+            verify = validation.fact_audit('\n'.join([note, *points]))
+            if not extract(p, r['page']).get('bad'):
+                verify.add(source_text, dict(unit=unit, file=r['name'], page=r['page']))
+            issues = verify.result()['fact_conflicts']
+            if issues and not doubts.strip():
+                issue = issues[0]
+                raise ValueError(f"复核发现事实差异：原文 {issue['expected']}，卡片 {issue['actual']}。修正或在 doubts 说明原图依据。")
         # Compare only with this unit's source, never a generated outline.
         formula_warning = ''
         if formulas and source_text and r['route'] != 'media':
             from anchor_qa import formula_disagreements
             changes = formula_disagreements(source_text, '\n'.join(formulas))
             symbols = [x['symbol'] for x in changes
-                       if len(x['indexed']) == 1]
+                       if len(x['indexed']) == 1 and
+                       {policy.equation_key(v) for v in x['indexed']} != {policy.equation_key(v) for v in x['observed']}]
             reviewed = (is_review and reason.strip() and not doubts.strip()
                         and '公式写法与本单元原文不同' in json.loads(r['card']).get('doubts', ''))
             if symbols and not reviewed:
@@ -551,6 +686,13 @@ def full_save(
                 if formula_warning not in doubts:
                     doubts = '\n'.join(filter(None, [doubts, formula_warning]))
         source_text += ' ' + (structure.details(c, r['uid']) or {}).get('body', '')
+        why_text = r['why'] or ''
+        if '公式等级R3' in why_text and not visual(p) and not doubts.strip():
+            raise ValueError('纯文本公式残缺，无对应原图。请在 doubts 标明原文疑点，勿猜测补写')
+        if '公式等级R2' in why_text and r['route'] == 'text' and not is_review and not r['picture']:
+            if not policy.context_supported(reason, source_text):
+                if visual(p) or not doubts.strip():
+                    raise ValueError('R2 请在 reason 引用同页消歧原文至少6字，或先 page_image；纯文字未解标 doubts')
         if (mathpat.search(source_text) or '数学' in r['why']) and not formulas and not reason.strip():
             raise ValueError('检测到公式或定理，请记录公式或填写无公式原因')
 
@@ -564,8 +706,7 @@ def full_save(
             'portable': portable,
             'reason': reason,
         }
-        why_text = r['why'] or ''
-        imaged_in_analysis = (not is_review) and r['route'] == 'image' and r['picture'] == 1
+        imaged_in_analysis = not is_review and r['picture'] == 1
         if is_review:
             needs = int(bool(r['review'] or doubts.strip() or formulas or portable))
             done_checked = 1
@@ -577,9 +718,10 @@ def full_save(
             needs = int(must_review)
             done_checked = 0 if must_review else 1
         else:
-            needs = int(bool(r['review'] or doubts.strip() or formulas or portable))
+            unknown = formulas and '公式等级' not in why_text
+            needs = int(bool(r['review'] or doubts.strip() or unknown or portable))
             done_checked = 0
-            if r['route'] == 'text' and visual(p) and (doubts.strip() or formulas):
+            if r['route'] == 'text' and visual(p) and (doubts.strip() or unknown):
                 needs = 1
                 c.execute("update unit set route='image' where j=? and n=?", (job, unit))
 
@@ -597,7 +739,17 @@ def full_save(
 
 
 def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
-    """每次至多 12 张，字段同 full_save 去掉 job,stage。复核无修改只传 {"unit":1,"accept":true}。逐条提交，返回具体漏项。公式差异列在 warnings 和 doubts，核实为等价变形可在复核卡 reason 中说明并清除疑点。"""
+    """同文件连续页可传 {chapter,note,parts:[{unit,points,formulas},…]}，共同推导写 note，各页保留对应要点和公式。depth=lite 可交 unit 和 summary。每次至多 12 张，字段同 full_save 去掉 job,stage。复核无修改只传 {"unit":1,"accept":true}。逐条提交，返回具体漏项。公式差异列在 warnings 和 doubts，核实为等价变形可在复核卡 reason 中说明并清除疑点。"""
+    if any(isinstance(card, dict) and 'parts' in card for card in cards):
+        with db() as c:
+            for group in cards:
+                if not isinstance(group, dict) or 'parts' not in group:
+                    continue
+                expanded = adaptive.expand([group])
+                rows = [get_unit(c, job, part['unit']) for part in expanded]
+                if any(r['name'] != rows[0]['name'] or r['route'] == 'media' for r in rows):
+                    raise ValueError('跨页卡必须来自同一文档的连续页')
+        cards = adaptive.expand(cards)
     if not 1 <= len(cards) <= 12:
         raise ValueError('一次1至12张卡')
     ok = []
@@ -613,6 +765,14 @@ def save_batch(job: str, stage: str, cards: list[dict]) -> dict:
                 raise ValueError('同一批次的单元不能重复，已保留前一张')
             data = dict(entry)
             n = data.pop('unit')
+            if 'summary' in data:
+                with db() as c:
+                    allowed = c.execute("select 1 from summary_depth where j=? and n=? and tier='lite'",
+                                        (job, n)).fetchone()
+                short = data.get('summary')
+                if not allowed or stage != 'analysis' or len(data) != 1 or not isinstance(short, str):
+                    raise ValueError('仅自动模式普通页可用 unit、summary 简记')
+                data = dict(note=short, points=[short])
             accept = data.pop('accept', False)
             if type(accept) is not bool:
                 raise ValueError('accept 应为布尔值')
@@ -661,15 +821,37 @@ def chapter_save(job: str, first: int, last: int, title: str, body: str) -> dict
     return {'saved': title}
 
 
-def full_report(job: str, overview: str = '', relations: list[dict] | None = None) -> dict:
-    """空 overview 输出进度和漏项。最终综述可附 relations，每项 claim 为基于证据的跨章关联，units 至少两个已分析单元号。最终传入综述，自动拼接章节、知识点、公式、来源、疑点及重复映射。未完成必需步骤会拦截。"""
+def _report_style(c, j, plan_id):
+    from study_studio import bound_style
+    if c.execute("select 1 from sqlite_master where type='table' and name='summary_plan'").fetchone():
+        if plan_id:
+            row = c.execute('select data from summary_plan where id=?', (plan_id,)).fetchone()
+        else:
+            row = c.execute("select data from summary_plan where json_extract(data,'$.job')=? "
+                            "order by rowid desc limit 1", (j['id'],)).fetchone()
+        if row:
+            plan = json.loads(row[0])
+            if plan.get('job') == j['id']:
+                return plan['style']
+    if plan_id:
+        raise ValueError('归纳计划与当前任务不匹配')
+    return bound_style(j['scope'], load_style())
+
+
+def full_report(job: str, overview: str = '', relations: list[dict] | None = None, plan_id: str = '') -> dict:
+    """空 overview 输出进度和漏项。最终综述可附 relations，每项 claim 为基于证据的跨章关联，units 至少两个已分析单元号。最终传入综述，传本次 plan_id 按计划添加章节、知识点、公式和疑点，仅勾选来源标注时附出处和重复映射。未完成必需步骤会拦截。"""
     with db() as c:
         j = manifest(c, job)
         is_final = bool(overview.strip())
+        style = _report_style(c, j, plan_id)
+        show_sources = not is_final or '来源标注' in style['addons']
         if relations is not None and not is_final:
             raise ValueError('关联需随最终综述保存')
         if is_final:
             course5.validate(c, j)
+            stale = stale_reuse(c, job)
+            if stale:
+                return dict(blocked=True, pending=stale, reason='来源卡片已更新，请对这些单元 revisit 重新核验')
 
         clips = {r['n']: r for r in c.execute('select * from course_clip where j=?', (job,))}
         rows = c.execute('select * from unit where j=? order by n', (job,)).fetchall()
@@ -740,35 +922,41 @@ def full_report(job: str, overview: str = '', relations: list[dict] | None = Non
             )
             if n in clips:
                 marker = f'本地音画记录 · {marker}'
-            detail.extend([f'### {n} · {ref} · {marker}', card['chapter'], card['note']])
+            if show_sources:
+                detail.append(f'### {n} · {ref} · {marker}')
+            detail.extend([card['chapter'], card['note']])
             if card['links']:
                 detail.append('关联概念　' + '、'.join(card['links']))
-            if card['reason']:
+            if show_sources and card['reason']:
                 detail.append(card['reason'])
 
         lessons = []
         for row in sections:
-            lessons.extend([f"## {row['title']}", row['body'], f"来源单元 {row['first']}–{row['last']}"])
+            lessons.extend([f"## {row['title']}", row['body']])
+            if show_sources:
+                lessons.append(f"来源单元 {row['first']}–{row['last']}")
             covered.update(range(row['first'], row['last'] + 1))
         gaps = sorted(set(range(1, len(rows) + 1)) - covered) if sections else []
         if is_final and (missing or gaps):
             return {'blocked': True, 'pending': missing, 'chapter_gaps': gaps}
 
-        lines = [f"# {j['goal']}", overview, f'共 {len(rows)} 个来源单元，复用重复页 {len(aliases)}，待核对疑点 {len(uncertain)}。']
+        lines = [f"# {j['goal']}", overview]
+        if show_sources:
+            lines.append(f"共 {len(rows)} 个来源单元，合并重复内容 {len(aliases)} 处，沿用历史卡片 {sum(r['reuse'] for r in rows)} 张，待核对疑点 {len(uncertain)}。")
         if missing:
             lines.append('未完成单元　' + ','.join(map(str, missing)))
         lines.extend(lessons)
         confirmed = course5.relation_data(c, job, relations) if is_final else []
         if confirmed:
             lines.extend([
-                '## 跨章节归纳与来源',
+                '## 跨章节归纳与来源' if show_sources else '## 跨章节归纳',
                 *(
                     x['claim'] + '\n\n' + '；'.join(f'单元 {n} · {v}' for n, v in zip(x['units'], x['sources']))
-                    for x in confirmed
+                    if show_sources else x['claim'] for x in confirmed
                 ),
             ])
         cross = course5.connections(c, job)
-        if cross:
+        if show_sources and cross:
             lines.extend([
                 '## 跨章节或文件的共同概念（候选）',
                 *(f"- {x['term']} · 单元 " + ', '.join(map(str, x['units'])) for x in cross),
@@ -776,35 +964,46 @@ def full_report(job: str, overview: str = '', relations: list[dict] | None = Non
         if clips:
             lines.append('音视频按本地数据库时间轴归纳，时间为分段或关键帧采样点，未逐帧核验。')
         if uncertain:
-            lines.extend(['## 待核对', *uncertain])
+            lines.append('## 待核对')
+            lines.extend(v if show_sources else re.sub(r'^- 单元 \d+ · ', '- ', v) for v in uncertain)
         for label, idx in (('知识点索引', points), ('公式与适用条件', formulas)):
             if idx:
-                lines.extend([f'## {label}', *(f"- {k}　〔单元 {', '.join(v)}〕" for k, v in idx.items())])
-        lines.extend(['## 逐页分析与来源', *detail])
-        if aliases:
+                lines.extend([f'## {label}', *(f"- {k}　〔单元 {', '.join(v)}〕" if show_sources else f"- {k}" for k, v in idx.items())])
+        if show_sources or not sections:
+            lines.extend(['## 逐页分析与来源' if show_sources else '## 详细讲解', *detail])
+        if show_sources and aliases:
             lines.extend(['## 重复页来源', *aliases])
 
+        content = '\n\n'.join(x for x in lines if x)
+        if is_final:
+            issue = validation.output_issue(style, content)
+            if issue:
+                return dict(blocked=True, reason=issue, pending=missing, chapter_gaps=gaps)
         folder = jobs / job
         folder.mkdir(exist_ok=True)
         path = folder / ('报告.md' if is_final else '进度.md')
         if is_final and path.exists():
             atomic(folder / f'历史-{time.time_ns()}.md', path.read_bytes())
-        atomic(path, '\n\n'.join(x for x in lines if x).encode('utf-8'))
+        atomic(path, content.encode('utf-8'))
 
         audit_doc = {
             'job': job, 'pending': missing, 'chapter_gaps': gaps, 'points': points,
             'formulas': formulas, 'doubts': uncertain, 'aliases': aliases, 'key_pages': key_pages,
             'media': course5.coverage(c, job), 'relations': confirmed, 'connections': cross,
             'clips': [dict(x) for x in clips.values()],
+            'reuse_origins': [dict(x) for x in c.execute(
+                'select o.n,o.source_job,o.source_unit from reuse_origin o join unit u on u.j=o.j and u.n=o.n '
+                'where o.j=? and u.reuse=1 order by o.n', (job,))],
         }
         if is_final:
             course5.remember(c, job, overview, confirmed)
-        atomic(folder / '覆盖检查.json', packed(audit_doc))
+            audit_doc['signature'] = course5.signature(c, job)
+        atomic(folder / ('覆盖检查.json' if is_final else '进度检查.json'), packed(audit_doc))
         return {
             'path': str(path), 'pending': missing, 'chapter_gaps': gaps,
             'unique_points': len(points), 'formulas': len(formulas),
             'doubts': len(uncertain), 'key_pages': len(key_pages),
-            'final': is_final, 'output_style': load_style(),
+            'final': is_final, 'output_style': style,
         }
 
 
@@ -846,7 +1045,7 @@ def exposed(func):
             if func.__name__ in reads:
                 args = signature.bind(*a, **kw).arguments
                 notes = material_notes.for_read(func.__name__, args, value)
-            if notes or func is read_pages:
+            if notes or func is read_pages or func.__name__ in ('summary_plan', 'summary_check', 'verify_facts'):
                 from mcp.types import CallToolResult, TextContent
 
                 if notes:
@@ -868,35 +1067,14 @@ def exposed(func):
     return call
 
 
-def _norm_text(s: str) -> str:
-    return norm_alnum(s)
-
-
-def _bigrams(s: str) -> set[str]:
-    t = _norm_text(s)
-    if len(t) >= 2:
-        return {t[i:i + 2] for i in range(len(t) - 1)}
-    return {t} if t else set()
-
-
-def _strip_prefix(s: str) -> str:
-    return _RE_STRIP_PREFIX.sub('', s).strip()
-
-
-def _extract_cited_pages(body: str) -> set[int]:
-    cited: set[int] = set()
-    for m in _RE_CITED_PAGE.finditer(body):
-        a = int(m[1])
-        cited.add(a)
-        if m[2]:
-            b = int(m[2])
-            if a <= b <= a + 60:
-                cited.update(range(a, b + 1))
-    return cited
-
-
 def guide_save(job: str, body: str, kind: str = '精修讲义', stars: list[str] | None = None) -> dict:
     """保存第二段教学精修稿（精修讲义/结构速查），并自动对照第一段覆盖检查.json核查标星重点、公式、知识点及关键页码锚点是否遗漏。"""
+    if policy.check_typesetting(body):
+        raise ValueError(policy.FORMULA_GUIDE)
+    return audit_guide(job, body, kind, stars, save=True)
+
+
+def audit_guide(job, body, kind, stars, *, save):
     if kind not in ('精修讲义', '结构速查') or not body.strip():
         raise ValueError('kind 仅限 精修讲义 或 结构速查，且正文不能为空')
     with db() as c:
@@ -906,49 +1084,39 @@ def guide_save(job: str, body: str, kind: str = '精修讲义', stars: list[str]
     if not audit_file.is_file():
         raise ValueError('请先执行第一段 full_report 生成事实底座与覆盖检查.json')
     audit_data = json.loads(audit_file.read_text('utf-8'))
+    facts = validation.fact_audit(body)
+    with db() as c:
+        if audit_data.get('signature') != course5.signature(c, job):
+            raise ValueError('底稿缺少当前签名或已变更，请重新生成最终 full_report')
+        for row in c.execute('select * from unit where j=?', (job,)):
+            path = source_path(row)
+            loc = dict(unit=row['n'], file=row['name'], page=row['page'])
+            if not facts.accepts(loc):
+                continue
+            if row['route'] == 'text':
+                info = structure.evidence(c, row['uid']) or extract(path, row['page'], index_db=c)
+                if info.get('text') and not info.get('bad'):
+                    facts.add(info['text'], dict(loc, basis='page_text'))
+                    continue
+            # Scanned and media units have no reliable native text. Label the
+            # reviewed card explicitly so it cannot be mistaken for raw evidence.
+            card = json.loads(row['card']) if row['card'] else {}
+            facts.add('\n'.join(card.get('points', [])), dict(loc, basis='card'))
     if audit_data.get('pending') or audit_data.get('chapter_gaps'):
         raise ValueError('第一段事实底座尚有未完成单元或章节缺口，请先补齐')
 
-    norm_body = _norm_text(body)
-    body_bg = _bigrams(body)
-
-    def _is_covered(item: str, strict: bool = False) -> bool:
-        raw = item.strip()
-        if not raw:
-            return True
-        nraw = _norm_text(raw)
-        if nraw and nraw in norm_body:
-            return True
-        head = _norm_text(_strip_prefix(re.split(r'[：:]', raw, 1)[0]))
-        if not strict and len(head) >= 3 and head in norm_body:
-            return True
-        bg = _bigrams(_strip_prefix(raw))
-        if not bg:
-            return True
-        return len(bg & body_bg) / len(bg) >= (0.75 if strict else 0.50)
-
-    all_points = list(audit_data.get('points', {}).keys())
-    all_formulas = list(audit_data.get('formulas', {}).keys())
-    missing_points = [p for p in all_points if not _is_covered(p, False)]
-    missing_formulas = [f for f in all_formulas if not _is_covered(f, True)]
-    star_list = [s.strip() for s in (stars or []) if s and s.strip()]
-    missing_stars = [s for s in star_list if not _is_covered(s, False)]
-    key_pages = audit_data.get('key_pages', [])
-    cited = _extract_cited_pages(body)
-    missing_anchors = [kp for kp in key_pages if kp.get('page') not in cited and kp.get('unit') not in cited]
-
+    check_report = validation.audit_guide(job, body, kind, stars, audit_data, policy, save=save)
+    check_report.update(facts.result())
+    if save and check_report['fact_conflicts']:
+        first = check_report['fact_conflicts'][0]
+        raise ValueError(f"讲义第{first['line']}行与单元{first['source']['unit']}冲突，"
+                         f"来源为 {first['expected']}，正文为 {first['actual']}")
     path = folder / f'{kind}.md'
+    if not save:
+        return check_report
     if path.exists():
         atomic(folder / f'历史-{kind}-{time.time_ns()}.md', path.read_bytes())
     atomic(path, body.encode('utf-8'))
-    check_report = {
-        'job': job, 'kind': kind,
-        'total_points': len(all_points), 'covered_points': len(all_points) - len(missing_points), 'missing_points': missing_points,
-        'total_formulas': len(all_formulas), 'missing_formulas': missing_formulas,
-        'stars': star_list, 'missing_stars': missing_stars,
-        'total_anchor_pages': len(key_pages), 'covered_anchor_pages': len(key_pages) - len(missing_anchors),
-        'missing_anchor_pages': missing_anchors, 'source_doubts': audit_data.get('doubts', []),
-    }
     atomic(folder / f'{kind}-核查.json', packed(check_report))
     return {'path': str(path), **check_report}
 
@@ -962,195 +1130,61 @@ def load_style() -> dict:
             if isinstance(raw, dict):
                 for k in ('mode', 'scope', 'format', 'detail', 'tone', 'custom'):
                     if isinstance(raw.get(k), str):
-                        data[k] = raw[k].strip()[:800]
+                        data[k] = raw[k].strip()[:3000 if k=='custom' else 800]
+                if isinstance(raw.get('studio'), dict):
+                    data['studio'] = raw['studio']
                 if isinstance(raw.get('addons'), list):
-                    data['addons'] = [str(x).strip() for x in raw['addons'] if str(x).strip()][:12]
+                    data['addons'] = [str(x).strip() for x in raw['addons'] if str(x).strip()][:32]
         except Exception:
             pass
     return data
 
 
-def save_style(raw: dict) -> dict:
+def clean_style(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError('样式配置无效')
     data = dict(DEFAULT_STYLE)
     for k in ('mode', 'scope', 'format', 'detail', 'tone', 'custom'):
         if k in raw:
-            data[k] = str(raw[k] or '').strip()[:800]
+            data[k] = str(raw[k] or '').strip()[:3000 if k=='custom' else 800]
     if 'addons' in raw:
         if not isinstance(raw['addons'], list):
             raise ValueError('addons 应为数组')
-        data['addons'] = [str(x).strip() for x in raw['addons'] if str(x).strip()][:12]
+        data['addons'] = [str(x).strip() for x in raw['addons'] if str(x).strip()][:32]
+    if isinstance(raw.get('studio'), dict):
+        data['studio'] = raw['studio']
+    return data
+
+
+def save_style(raw: dict) -> dict:
+    data = clean_style(raw)
     atomic(root / 'Background/style_pref.json', json.dumps(data, ensure_ascii=False, indent=2).encode('utf-8'))
     return data
 
 
 def get_style() -> dict:
-    """读取用户在管理中心保存的输出样式偏好与自定义需求。"""
+    """读取用户在管理中心保存的全局归纳设置与自定义需求。"""
     return load_style()
 
 
-def _collapse_ranges(seq: list[int]) -> list[list[int]]:
-    out: list[list[int]] = []
-    for n in seq:
-        if out and out[-1][1] + 1 == n:
-            out[-1][1] = n
-        else:
-            out.append([n, n])
-    return out
+def read_pages(target: str, start_page: int = 1, end_page: int = 0, limit_chars: int = 28000, plan_only: bool = False, plan_id: str = '') -> dict:
+    """总结先 summary_plan，传 plan_id 记录实际读取页，沿 next_page 读至空，再 summary_check。plan_only=true 仅预检范围，不返回正文、不算已读。轻全量按页区间直读：适用于单章或单份讲义/PPT精讲（约15–250页）。target为Documents内相对文件或子目录路径，返回紧凑正文、零GPU角标重点(badges)、异色强调(colors)及风险候选risk_pages。无level为R0，R1通常跳过，R2先看上下文，R3未解见image_pages。visual_check为历史核图记录，仅复用相同疑点，核新图用save_visual_check。只对正文不能确认的核心公式、图表或纯图内容单轮original_image，不批量核候选；pending_local 须等待本地核验后重读或逐页核图，禁止当作已完成。超长自动返回next_page游标。"""
+    return _read_pages(target, start_page, end_page, limit_chars, plan_only, plan_id)
 
 
-def read_pages(target: str, start_page: int = 1, end_page: int = 0, limit_chars: int = 28000, plan_only: bool = False) -> dict:
-    """plan_only=true 仅预检范围，不返回正文、不算已读。轻全量按页区间直读：适用于单章或单份讲义/PPT精讲（约15–250页）。target为Documents内相对文件或子目录路径，返回紧凑正文、零GPU角标重点(badges)、异色强调(colors)及风险候选risk_pages。无level为R0，R1通常跳过，R2先看上下文，R3未解见image_pages。visual_check为历史核图记录，仅复用相同疑点，核新图用save_visual_check。只对正文不能确认的核心公式、图表或纯图内容单轮original_image，不批量核候选；pending_local 须等待本地核验后重读或逐页核图，禁止当作已完成。超长自动返回next_page游标。"""
-    if start_page < 1 or (end_page and end_page < start_page):
-        raise ValueError('页码范围无效')
-    limit_chars = max(2000, min(limit_chars, 48000))
-    base = docs.resolve()
-    tpath = (base / target).resolve()
-    if not tpath.is_relative_to(base) or not tpath.exists():
-        raise ValueError('target 不存在或越界')
-    catalog.boundaries(target)
-    targets = [tpath] if tpath.is_file() else [p for p in files() if p.is_relative_to(tpath)]
-    if not targets:
-        raise ValueError('指定范围内无可读文件')
-
-    seq = []
-    for p in targets:
-        rel = catalog.rel(p)
-        h = key(p)
-        for pg in range(1, length(p) + 1):
-            seq.append((p, rel, h, pg))
-    total = len(seq)
-    hi = min(end_page, total) if end_page else total
-    if start_page > total:
-        return {
-            'target': target, 'total_pages': total, 'returned': 0, 'next_page': None,
-            'risk_pages': [], 'image_pages': [], 'badge_pages': {}, 'pages': [],
-        }
-
-    pages_by_file = collections.defaultdict(list)
-    for p, _rel, _h, pg in seq[start_page - 1:hi]:
-        pages_by_file[p].append(pg)
-    cues_map = {p: bulk_cues(p, pgs) for p, pgs in pages_by_file.items()}
-
-    plan = collections.defaultdict(list)
-    items = []
-    chars = 0
-    next_page = None
-    risk_pages = []
-    badge_pages: dict[str, list[str]] = {}
-    pending = []
-    single_file = len(targets) == 1
-
-    with db() as c:
-        visual_cache.schema(c)
-        has_sp = table_exists(c, 'source_page')
-        for idx in range(start_page, hi + 1):
-            p, rel, h, pg = seq[idx - 1]
-            cue = cues_map.get(p, {}).get(pg, {'flags': [], 'badges': []})
-            flags = list(cue.get('flags', []))
-            badges = list(cue.get('badges', []))
-            row = c.execute(
-                'select uid,visual from source_page where path=? and h=? and page=?',
-                (str(p), h, pg),
-            ).fetchone() if has_sp else None
-
-            obj = structure.evidence(c, row[0]) if row else extract(p, pg)
-            uid = obj['uid']
-            v, chk = rounds.preferred(c, uid)
-            dec = policy.decide(c, p, pg, obj, v, chk, cue)
-            text = (v or {}).get('body') or obj['text']
-            level, hint = lite_risk.grade(c, uid, text, flags, dec)
-
-            ink = []
-            check = None
-            if dec['action'] == 'image':
-                if v and v['body']:
-                    ink = rounds.tags(c, uid, v)
-                details = lite_risk.issues(c, uid) if chk else []
-                check = visual_cache.observe(c, p, h, pg, uid, text, level, hint, flags, badges, ink, obj.get('extra'), [dec, chk, details], plan_only)
-            resolved = bool(check and check['state'] == 'resolved')
-
-            if plan_only:
-                if resolved:
-                    plan['reused'].append(idx)
-                if level == 'R3' and not resolved:
-                    plan['R3'].append(idx)
-                plan[dec['action']].append(idx)
-                continue
-
-            if dec['action'] != 'image' and v and v['body']:
-                ink = rounds.tags(c, uid, v)
-            risk = dec['reason'] if dec['action'] == 'image' else ''
-            entry: dict = {'page': pg, 'text': text} if single_file else {'idx': idx, 'file': rel, 'page': pg, 'text': text}
-            if risk:
-                entry.update(risk=hint, level=level)
-            if check:
-                entry['visual_check'] = check
-            if badges:
-                entry['badges'] = badges
-            if flags and (risk or 'color_highlight' in flags or 'star_icon' in flags):
-                entry['cues'] = flags
-            if ink:
-                entry['colors'] = ink
-            entry['basis'] = dec['basis']
-            if dec['action'] == 'local':
-                entry['pending_local'] = True
-            if obj.get('extra') and obj['extra'] not in text:
-                entry['notes'] = obj['extra']
-
-            cost = len(packed(entry).decode('utf-8'))
-            if items and chars + cost > limit_chars:
-                next_page = idx
-                break
-            items.append(entry)
-            chars += cost
-            ref_key = pg if single_file else idx
-            if dec['action'] == 'local':
-                pending.append(ref_key)
-            if risk:
-                risk_pages.append(ref_key)
-            if badges:
-                badge_pages[str(ref_key)] = badges
-
-    if plan_only:
-        return {
-            'target': target, 'total_pages': total, 'plan_only': True, 'returned': 0,
-            'inspected': [start_page, hi],
-            **({'files': [catalog.rel(p) for p in pages_by_file]} if tpath.is_dir() else {}),
-            'counts': {k: len(plan[k]) for k in ('local', 'image', 'text')},
-            'pending_ranges': _collapse_ranges(plan['local']),
-            'risk_ranges': _collapse_ranges(plan['image']),
-            'image_ranges': _collapse_ranges(plan['R3']),
-            'reused_ranges': _collapse_ranges(plan['reused']),
-            'tip': '范围为从1开始的闭区间。未返回正文，不计为已读。local 等待本地核验，image 为候选，image_ranges 为未解R3，勿批量核图。',
-        }
-
-    out: dict = {
-        'target': target, 'total_pages': total, 'returned': len(items),
-        'next_page': next_page, 'risk_pages': risk_pages, 'badge_pages': badge_pages, 'pages': items,
-    }
-    if single_file and tpath.is_dir():
-        out['files'] = [catalog.rel(targets[0])]
-    if pending:
-        out.update(
-            pending_local=pending,
-            complete=False,
-            warning='待本地核验页仅供预览。待后台处理后重读，急用时逐页查原图，不得忽略未核页。',
-        )
-    out['image_pages'] = [
-        e.get('idx', e['page']) for e in items
-        if e.get('level') == 'R3' and e.get('visual_check', {}).get('state') != 'resolved'
-    ]
-    if risk_pages:
-        out['tip'] = visual_cache.RULE
-    return out
+def _read_pages(target, start_page=1, end_page=0, limit_chars=28000, plan_only=False,
+                plan_id='', *, selected=None):
+    import summary_flow
+    return page_reader.read(target, start_page, end_page, limit_chars, plan_only, plan_id,
+                            db=db, bulk_cues=bulk_cues, receipts=summary_flow, selected=selected)
 
 
 def register(app) -> None:
     from study_review import practice
+    from summary_flow import summary_plan, summary_check
+    from fact_review import verify_facts
     for f in (
-        library, practice, read_pages, visual_cache.save_visual_check,
+        summary_plan, summary_check, verify_facts, library, practice, read_pages, visual_cache.save_visual_check,
         full_start, full_prepare, full_status, full_read, page_image, local_check,
         revisit, full_save, save_batch, chapter_save, full_report, guide_save, get_style,
     ):

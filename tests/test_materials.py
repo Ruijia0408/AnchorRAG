@@ -37,6 +37,23 @@ class MaterialTests(unittest.TestCase):
         with catalog.connection() as c:
             material_notes.save(c, path, text, previous)
 
+    def test_parallel_copy_verifies_both_and_keeps_source_on_mismatch(self):
+        src = self.root / 'import.txt'
+        src.write_bytes(b'original')
+        dst = self.folder / src.name
+        original = source.digest
+        def mismatch(p):
+            return original(p) if p == src else '0' * 64
+        with patch.object(file_import, '_PARALLEL_BYTES', 1):
+            with patch.object(source, 'digest', side_effect=mismatch) as reads:
+                result = file_import.import_paths([src], 'course', True)
+                self.assertTrue(result['errors'])
+                self.assertEqual(reads.call_count, 2)
+                self.assertEqual(src.read_bytes(), b'original')
+                self.assertFalse(list(self.folder.iterdir()))
+            file_import.transfer(src, dst, False)
+            self.assertEqual(src.read_bytes(), dst.read_bytes())
+
     def test_destination_changed_before_source_removal(self):
         src = self.root / 'a.txt'
         src.write_bytes(b'keep')

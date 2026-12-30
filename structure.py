@@ -1,6 +1,7 @@
 """Local evidence, page relations and searchable visual outlines. No network except local llama."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import re
@@ -24,6 +25,7 @@ def schema(conn) -> None:
     create table if not exists origin(path text,h text,page integer,part integer,id text,uid text,primary key(path,page,part));
     create index if not exists origin_id on origin(id);
     create table if not exists stamp(path text primary key,h text,warn text);
+    create index if not exists stamp_digest on stamp(h);
     create table if not exists evidence(uid text primary key, data blob not null);
     create table if not exists source_page(path text,h text,page integer,uid text,visual int,primary key(path,page));
     create index if not exists source_uid on source_page(uid);
@@ -38,8 +40,10 @@ def schema(conn) -> None:
 
 def remember(conn, path: Path, h: str, page: int, obj: dict) -> None:
     uid = obj['uid']
-    data = zlib.compress(json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), 6)
-    conn.execute('insert or ignore into evidence values(?,?)', (uid, data))
+    # An edited document often reuses most of its existing page UIDs.
+    if not conn.execute('select 1 from evidence where uid=?', (uid,)).fetchone():
+        data = zlib.compress(json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode('utf-8'), 6)
+        conn.execute('insert or ignore into evidence values(?,?)', (uid, data))
     vis = int(obj['visual'] and (obj['mixed'] or obj['bad'] or obj['draw'] or not obj['native'].strip()))
     conn.execute('insert or replace into source_page values(?,?,?,?,?)', (str(path), h, page, uid, vis))
 
@@ -241,6 +245,9 @@ def get_details(path: Path, h: str, page: int) -> dict | None:
             body['audit'] = audit['state']
             if audit['state'] == 'risk':
                 body['diff'] = rounds.difference(conn, uid, body)
+            if not conn.execute('select 1 from evidence where uid=?', (uid,)).fetchone():
+                body.update(audit='deferred', reason='页面证据缺失，请重新索引', basis='待补充索引')
+                return body
             dec = policy.lookup(conn, path, page)
             body['reason'] = dec['reason'] or dec['basis']
             body['basis'] = dec['basis']
@@ -311,6 +318,31 @@ def store(conn, path: Path, h: str, page: int, uid: str, body: str, vector_fn, g
         if verified:
             prune(conn)
             (ROOT / 'Background/complete.json').unlink(missing_ok=True)
+
+
+@contextmanager
+def retire_replaced(conn, path, scoped):
+    """Within the publishing transaction, prune only superseded, unreferenced content."""
+    if not scoped:
+        yield
+        return
+    old_pages = {r[0] for r in conn.execute('select uid from source_page where path=?', (path,))}
+    old_chunks = {r[0] for r in conn.execute('select id from origin where path=?', (path,))}
+    yield
+    if old_pages:
+        has_units = table_exists(conn, 'unit')
+        for uid in old_pages:
+            if conn.execute('select 1 from source_page where uid=? limit 1', (uid,)).fetchone():
+                continue
+            if has_units and conn.execute('select 1 from unit where uid=? limit 1', (uid,)).fetchone():
+                continue
+            old_chunks.update(r[0] for r in conn.execute('select id from branch where uid=?', (uid,)))
+            for table in ('node', 'branch', 'outline', 'evidence'):
+                conn.execute(f'delete from {table} where uid=?', (uid,))
+    conn.executemany(
+        'delete from vec where id=? and not exists(select 1 from origin where origin.id=vec.id) '
+        'and not exists(select 1 from branch where branch.id=vec.id)',
+        ((key,) for key in old_chunks))
 
 
 def prune(conn) -> None:

@@ -44,13 +44,12 @@ def resolve_target(shelf: str, subfolder: str = '') -> Path:
         dest = catalog.shelf(key)
     sub = (subfolder or '').strip().replace('\\', '/')
     if sub:
-        parts = [clean_name(x, '') for x in sub.split('/') if x.strip()]
-        parts = [x for x in parts if x and x not in ('.', '..')]
-        if len(parts) > 6:
+        parts = [x for x in sub.split('/') if x]
+        if any(x in ('.', '..') or ':' in x for x in parts):
+            raise ValueError('子目录名称无效')
+        dest = catalog.safe(dest.joinpath(*parts))
+        if len(parts) > 6 and not dest.is_dir():
             raise ValueError('子目录层级过深')
-        for part in parts:
-            dest = dest / part
-        dest = catalog.safe(dest)
     if not dest.resolve().is_relative_to(base):
         raise ValueError('目标目录超出知识库范围')
     dest.mkdir(parents=True, exist_ok=True)

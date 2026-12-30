@@ -363,7 +363,7 @@ function go(k) {
   $('#nav').innerHTML = [
     ['home', '总览', 'layout-dashboard'],
     ['docs', '资料管理', 'library-big'],
-    ['style', '输出样式', 'notebook-pen'],
+    ['style', '归纳设置', 'notebook-pen'],
     ['settings', '系统设置', 'settings-2'],
   ].map(([v, t, i]) => btn('go', t, i, view === v ? 'sel' : '', `data-v="${v}"`)).join('');
   window.scrollTo(0, 0);
@@ -394,7 +394,77 @@ function batchTrack(rem) {
   return { base, done: Math.max(0, base - rem) };
 }
 
+function progressTime(seconds) {
+  const n = Math.max(0, Math.floor(seconds));
+  return [Math.floor(n / 3600), Math.floor(n / 60) % 60, n % 60]
+    .slice(n < 3600 ? 1 : 0).map(v => String(v).padStart(2, '0')).join(':');
+}
+
+// The top meter tracks the run, the lower one tracks the current unit of work.
+const workGroups = [
+  ['准备资料', ['准备处理','检查资料清单','归档投递箱','扫描资料目录','检查音视频']],
+  ['音视频处理', ['音视频转写','转写音频片段','筛选关键帧','识别视频画面','校准语音时间','关联视频画面与语音']],
+  ['文档索引', ['建立文档索引','清理失效索引']],
+  ['视觉提取', ['提取视觉结构','更新资料分类']],
+  ['复核整理', ['独立复查','章节整理','标注文字颜色']],
+  ['结果检查', ['检查处理结果','核对跨页差异']]
+];
+let workRun = null;
+
+function percentLabel(pct) {
+  return pct === null ? '进行中' : pct > 0 && pct < 0.1 ? '<0.1%' : Number(pct.toFixed(1)) + '%';
+}
+
+function currentWork() {
+  const m = D.monitor;
+  const info = m.info || {};
+  const background = (m.live || m.busy) && info.state?.startsWith('正在');
+  if (!manual.running && !m.busy && !background) return null;
+  const w = manual.running ? manual : background ? info : {};
+  const phase = w.phase || w.state?.replace(/^正在/, '') || '准备处理';
+  const n = w.current || w.position || 0, total = w.total || 0;
+  const page = w.page || 0, pages = w.pages || 0;
+  const index = phase === '建立文档索引';
+  const visual = ['提取视觉结构','独立复查','标注文字颜色','检查处理结果'].includes(phase);
+  const unit = visual ? '页' : ['转写音频片段','校准语音时间'].includes(phase) ? '段'
+    : phase === '识别视频画面' ? '帧' : phase === '章节整理' ? '章' : phase === '更新资料分类' ? '项' : '份';
+  const counter = !total ? '' : phase === '筛选关键帧'
+    ? `${progressTime(Math.max(0,n-1))} / ${progressTime(total)}`
+    : `第 ${n} / ${total} ${unit}`;
+  const extracted = index && pages && w.step !== '提取页面';
+  const location = index && pages ? `${extracted ? '已提取' : '第'} ${page} / ${pages} 页`
+    : visual && page ? `原件第 ${page} 页` : '';
+  const fileRatio = index && pages ? Math.max(0, page - (extracted ? 0 : 1)) / pages : 0;
+  const phaseRatio = total ? Math.min(1, Math.max(0, (n - 1 + fileRatio) / total)) : 0;
+  const local = index ? fileRatio : phaseRatio;
+  const pct = local > 0 ? Math.min(99.9, local * 100) : null;
+
+  const id = (manual.running ? 'manual' : 'idle') + (w.started || w.pid || '');
+  if (workRun?.id !== id) workRun = {id, high:0, media:C().media.length > 0};
+  if (workGroups[1][1].includes(phase) && (total || w.file)) workRun.media = true;
+  const groups = workGroups.filter((_, i) => i !== 1 || workRun.media);
+  const groupIndex = groups.findIndex(([, names]) => names.includes(phase));
+  const group = groups[groupIndex];
+  if (group) {
+    // Repeated substeps (e.g. per-video frame scans) must not rewind the run.
+    const names = group[1];
+    const part = (names.indexOf(phase) + phaseRatio) / names.length;
+    workRun.high = Math.max(workRun.high, Math.min(99.9, 100 * (groupIndex + part) / groups.length));
+  }
+  const overall = workRun.high || null;
+  const stage = group ? `阶段 ${groupIndex + 1} / ${groups.length} · ${group[0]}` : phase;
+  const now = Date.now() / 1000;
+  const elapsed = w.started ? progressTime(now - w.started) : '';
+  const age = w.updated ? Math.max(0, Math.floor(now - w.updated)) : 0;
+  const timing = [elapsed && '已用 ' + elapsed, age >= 15 && '当前步骤 ' + progressTime(age)].filter(Boolean).join(' · ');
+  const note = [counter, location, w.step].filter(Boolean).join(' · ');
+  return { active:true, complete:false, phase, pct, overall, stage, badge:m.paused ? '正在暂停' : '处理中',
+    label:percentLabel(pct), overallLabel:percentLabel(overall), note, file:w.file || '', timing, age, counter, location };
+}
+
 function progressInfo() {
+  const work = currentWork();
+  if (work) return work;
   const v = D.visual;
   const count = D.files.length;
   const doneFiles = indexed();
@@ -412,26 +482,72 @@ function progressInfo() {
   const complete = hasData && rem === 0;
   const pct = !hasData ? 0 : complete ? 100 : base ? Math.min(99.9, Math.round(1000 * batchDone / base) / 10) : 0;
   const m = D.monitor;
-  const live = manual.running || m.busy ? '处理中' : m.state || '';
-  const active = Boolean(manual.running || m.busy || live.startsWith('正在'));
-  const working = manual.running ? /音视频转写|关键帧|视频画面/.test(manual.phase) : /音视频转写|关键帧|视频画面/.test(live);
   let note = '等待导入资料';
   if (complete) {
     note = total ? `处理完成 · 共 ${total} 页` : `处理完成 · 共 ${count} 份`;
     if (media.length) note = (count ? note + ' · ' : '') + `音视频 ${finished} 份`;
   } else if (hasData) {
     const unit = (remIndex === 0 && remMedia === 0) ? '页' : '项';
-    let phase = active ? '正在处理' : '待继续处理';
-    if (working && active) phase = manual.running ? '正在' + manual.phase : live;
-    else if (pending > 0) phase = active ? '正在提取结构' : '待继续提取';
-    else if (awaiting > 0) phase = active ? '正在本地核验' : '待继续核验';
-    else if (remIndex > 0) phase = active ? '正在建立索引' : '待继续索引';
-    else if (remMedia > 0) phase = active ? '正在处理音视频' : '待处理音视频';
-    if (!active && failed && rem === failed) phase = '有失败页，点击进度重试';
+    let phase = remIndex ? '待继续索引' : remMedia ? '待处理音视频' : pending ? '待继续提取' : '待继续核验';
+    if (failed && rem === failed) phase = '有失败页，点击进度重试';
     note = `${phase} · 剩余 ${rem} ${unit}（本批 ${batchDone} / ${base}）`;
   }
-  const badge = m.paused && !active ? '已暂停' : complete ? '已就绪' : active ? '处理中' : failed ? '待重试' : live;
-  return { note, badge, pct, complete, active };
+  const badge = m.paused ? '已暂停' : complete ? '已就绪' : failed ? '待重试' : m.state || '等待中';
+  if (!m.paused) workRun = null;
+  const overall = complete ? 100 : workRun?.high || pct;
+  const current = count ? 100 * doneFiles / count : media.length ? 100 * finished / media.length : 0;
+  return { note, badge, complete, active:false, overall, stage:note, pct:current,
+    overallLabel:overall ? percentLabel(overall) : hasData ? '待处理' : '暂无资料',
+    phase:count ? '文档索引' : media.length ? '音视频处理' : '当前任务',
+    counter:hasData ? `${count ? doneFiles : finished} / ${count || media.length} 份` : '',
+    label:!hasData ? '—' : current ? percentLabel(current) : '待处理' };
+}
+
+function workTrack(info, overall = false) {
+  const pct = overall ? info.overall : info.pct;
+  const busy = pct === null;
+  const aria = busy ? '' : `aria-valuenow="${Number(pct.toFixed(1))}"`;
+  const style = busy ? `width:32%;animation-delay:-${Math.floor(performance.now() % 3200)}ms` : `width:${pct}%`;
+  return `<span class="track ${overall ? 'runTrack' : 'stepTrack'}${busy ? ' workBusy' : ''}" role="progressbar" aria-label="${overall ? '整体进度' : '具体进度 · ' + esc(info.phase)}" aria-valuemin="0" aria-valuemax="100" ${aria}><i style="${style}"></i></span>`;
+}
+
+function compactWork(info = progressInfo()) {
+  const main = `<span class="miniLine"><span>整体进度</span><b>${esc(info.overallLabel)}</b></span>
+    ${workTrack(info,true)}`;
+  if (!info.active) return main;
+  return main + `<span class="miniLine miniStep"><span class="clip">${esc(info.phase)}</span><span>${esc(info.label)}</span></span>
+    ${workTrack(info)}`;
+}
+
+function stepSummary(info) {
+  if (!info.active) return '';
+  const name = info.file.split(/[\\/]/).pop();
+  const detail = [info.phase, info.file, info.note, info.timing].filter(Boolean).join(' · ');
+  return `<span class="stepSummary" title="${esc(detail)}">
+    <span class="stepSubject">${name ? I('file-text','sm') : ''}<span class="clip">${esc(name || info.phase)}</span></span>
+    <span class="stepPosition">${esc(info.location || info.counter || info.timing)}</span>
+    ${workTrack(info)}<span class="stepValue">${esc(info.label)}</span>
+    ${info.age >= 60 ? '<span class="stepWait">等待响应</span>' : ''}
+  </span>`;
+}
+
+function runMeter(info) {
+  return `<span class="runHeading"><strong>整体进度</strong>
+      <span class="runBadge${info.active ? ' processing' : ''}">${esc(info.badge)}</span>
+    </span>
+    <span class="runLine"><b>${esc(info.overallLabel)}</b><span>${esc(info.stage)}</span></span>
+    ${workTrack(info,true)}`;
+}
+
+function stepMeter(info) {
+  const file = info.file || '';
+  return `<span class="stepHeading"><strong>具体进度</strong><span class="stepName">${esc(info.phase)}</span>
+      <b>${esc(info.label)}</b></span>
+    ${workTrack(info)}
+    ${file ? `<span class="stepFile" title="${esc(file)}">${I('file-text','sm')}<span>${esc(file)}</span></span>` : ''}
+    <span class="stepMeta"><span>${esc(info.active ? info.note : info.counter)}</span>
+      ${info.timing ? `<span class="stepClock">${esc(info.timing)}</span>` : ''}</span>
+    ${info.age >= 60 ? '<span class="stepWait">暂无新进度，等待当前步骤返回</span>' : ''}`;
 }
 
 const HERO_ART = `<svg class="heroArt" viewBox="0 0 360 170" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -453,17 +569,15 @@ const HERO_ART = `<svg class="heroArt" viewBox="0 0 360 170" fill="none" xmlns="
 function hero() {
   const v = D.visual;
   const m = D.monitor;
-  const { note, pct, badge, active } = progressInfo();
+  const info = progressInfo();
+  const { active } = info;
   const allCount = D.files.length + C().media.length;
   const totalSize = D.files.reduce((n, f) => n + (f.size || 0), 0) + C().media.reduce((n, f) => n + (f.size || 0), 0);
   const readyPages = (v.verified || 0) + ((v.checks || {}).vision || 0) + ((v.checks || {}).native || 0) + ((v.checks || {}).rules || 0);
-  return `<div class="heroBanner">${HERO_ART}
-    <div class="heroTop">
-      <div class="between"><span class="heroLabel">本地知识处理</span>${chip(badge, m.paused && !active ? 'amber' : '')}</div>
-      <div class="heroBigRow"><span class="heroBig">${pct}%</span><span class="heroSub">${esc(note)}</span></div>
-      <button type="button" data-do="progress" class="oneMeter" aria-label="查看本地知识处理详情"><span class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></span></button>
-    </div>
-  </div>
+  return `<button type="button" data-do="progress" class="dualHero" aria-label="查看整体进度和具体进度">
+    <span class="heroBanner">${HERO_ART}<span class="heroTop">${runMeter(info)}</span></span>
+    ${stepSummary(info)}
+  </button>
   <div class="heroBody">
     <div class="heroStats">
       <div class="heroStat"><span>全部资料</span><b>${allCount} 份</b><small>${bytes(totalSize)}</small></div>
@@ -473,22 +587,24 @@ function hero() {
   </div>`;
 }
 
-function detailProgress() {
+function detailProgress(update = false) {
   const v = D.visual;
   const c = v.checks || {};
-  const { note, pct, badge } = progressInfo();
+  const info = progressInfo();
+
   const ready = (v.verified || 0) + (c.vision || 0) + (c.native || 0) + (c.rules || 0);
-  const needImg = (c.risk || 0) + (v.failed || 0) + (c.failed || 0);
+  const needImg = v.review_pending ?? ((c.risk || 0) + (v.failed || 0) + (c.failed || 0));
   const wait = (v.pending || 0) + (v.awaiting_review || 0);
   const failed = (v.failed || 0) + (c.failed || 0);
   const footHtml = (needImg ? btn('health', '查看疑点页', 'scan-eye', 'white') : '') +
     (failed ? btn('retryIndex', '重试失败页', 'refresh-cw', 'green', manual.running || D.monitor.busy ? 'disabled' : '') : '');
-  modal('本地知识处理', `
-    <div class="progHead">
-      <div class="between"><span>${esc(note)}</span><b>${pct}%</b></div>
-      <span class="track"><i style="width:${pct}%"></i></span>
-      <small class="sub">当前状态：${esc(badge)}${v.total ? ` · 共 ${v.total} 页需视觉处理` : ''}</small>
+  const content = `
+    <div class="progHead dualHead">
+      <div class="runPanel">${runMeter(info)}</div>
+      ${info.active ? `<div class="stepPanel">${stepMeter(info)}</div>` : ''}
     </div>
+    ${info.active ? '<div class="workHint">整体按阶段等权估算。具体进度跟随当前文件或步骤，切换时重新计数。</div>' : ''}
+    <div class="workTotals">已索引 ${indexed()} / ${D.files.length} 份文档 · 视觉处理共 ${v.total || 0} 页</div>
     <div class="progGrid">
       <div class="progCard ok"><span>可直读正文</span><b>${ready}</b><small>含规则放行和机器核验</small></div>
       <div class="progCard warn"><span>需回查原图</span><b>${needImg}</b><small>含疑点及超长/异常页</small></div>
@@ -498,10 +614,23 @@ function detailProgress() {
       <div class="between row"><span>人工已确认</span><b>${v.verified || 0} 页</b></div>
       <div class="between row"><span>视觉核验通过</span><b>${c.vision || 0} 页</b></div>
       <div class="between row"><span>文本对照 / 规则放行</span><b>${(c.native || 0) + (c.rules || 0)} 页</b></div>
-      <div class="between row"><span>检出疑点（需看原图）</span><b>${c.risk || 0} 页</b></div>
+      <div class="between row"><span>机器识别疑点（含已复核）</span><b>${c.risk || 0} 页</b></div>
       <div class="between row"><span>提取失败 / 复核失败</span><b>${v.failed || 0} / ${c.failed || 0} 页</b></div>
-    </details>
-    <p class="sub gap">接电且电脑空闲时后台自动推进；重试会同步资料并重新处理失败项。公式和疑点请对照原图确认。</p>`, footHtml);
+    </details>`;
+  if (update) {
+    const box = $('#liveProgress');
+    if (!box) return;
+    const expanded = box.querySelector('details')?.open;
+    box.innerHTML = content;
+    if (expanded) box.querySelector('details').open = true;
+    const actions = $('#workActions');
+    if (actions && actions.innerHTML !== footHtml) actions.innerHTML = footHtml;
+    return;
+  }
+  modal('本地知识处理', `<div id="liveProgress">${content}</div>
+    <div id="workActions" class="line">${footHtml}</div>
+    <p class="sub gap">接电且电脑空闲时后台自动推进；重试会同步资料并重新处理失败项。公式和疑点请对照原图确认。</p>`);
+  poll();
 }
 
 function libraryCards() {
@@ -566,7 +695,7 @@ function openGuideModal() {
     'AnchorRAG 使用流程指引',
     `<p class="sub">按以下 4 步即可完成本地多模态知识库搭建，并在 AI 客户端中精准检索与整理课程资料：</p>
      ${guideStepsHtml()}
-     <div class="notice gap"><b>小贴士：</b>日常问答直接让 AI 调用 <code>search</code>；单章/单份讲义优先用 <code>read_pages</code> 轻量直读；整门课跨文件建档用 <code>full_start</code>。资料均保存在本地 <code>Documents/</code> 目录，随时可在文件管理器中整理。</div>`,
+     <div class="notice gap"><b>小贴士：</b>日常问答直接让 AI 调用 <code>search</code>；整理资料先用 <code>summary_plan</code>，按返回模式和任务号继续。资料均保存在本地 <code>Documents/</code> 目录，随时可在文件管理器中整理。</div>`,
     btn('close', '关闭', '', 'green'),
     true
   );
@@ -660,14 +789,14 @@ function docs(position=null) {
   let rendered=Math.min(all.length,Math.max(chunk,position ? Math.max(position.index,all.findIndex(f=>f.path===position.path))+chunk : 0));
   function row(f,i) {
     const flag = f.dir ? ['failed','risk','pending'].find(k=>f[k]) : state(f);
-    const label = {failed:'处理失败',risk:'需回查',pending:'待处理'}[flag];
+    const label = {failed:'处理失败',risk:'机器提示',pending:'待处理'}[flag];
     const badge = label ? chip((f.dir ? f[flag]+' 份' : '') + (f.media && flag==='pending'
       ? (f.visual ? frameState(f) : speechState(f)) || label : label),flag==='pending'?'neutral':'amber') : '';
     const name = `<b class="clip" title="${esc(f.path)}">${esc(f.name)}</b>`;
     const note=noteButton(f.path);
     const glyph = I(f.dir?'folder':isImg(f)?'image':f.media?'files':'file-text','sm');
     const info=f.dir ? (flag ? '' : f.count ? f.count+' 份资料' : '空文件夹') : bytes(f.size);
-    const summary=f.dir ? `共 ${f.count} 份资料 · ${bytes(f.size)} · 待处理 ${f.pending||0} · 需回查 ${f.risk||0} · 失败 ${f.failed||0}` : '';
+    const summary=f.dir ? `共 ${f.count} 份资料 · ${bytes(f.size)} · 待处理 ${f.pending||0} · 机器提示 ${f.risk||0} · 失败 ${f.failed||0}` : '';
     const location = filtering && docParent(f.path) ? `<small class="clip">${esc(docParent(f.path))}</small>` : '';
     const body = grid ? (f.dir ? `<span class="dmFolder">${glyph}</span>` : thumb(f)) +
       name+location+`<small>${info}</small>`+badge :
@@ -682,17 +811,18 @@ function docs(position=null) {
   mainTarget().innerHTML = `<section class="dm">
     <div class="dmTop"><div class="crumbs">${crumbs.join('<span class="sep">/</span>')}</div>
       <div class="line">${dirPath ? noteButton(dirPath) : ''}${dirPath ? btn('newSubdir','新建','folder-plus','white','title="新建文件夹"') : ''}
+      ${dirPath ? btn('fetchModal','视频下载','download','white',keyAttr(dirPath)+' title="粘贴 B 站等视频链接，下载到当前文件夹"') : ''}
       ${dirPath ? btn('import','移动导入','upload','green',keyAttr(dirPath)+' title="移动所选文件，原位置不保留。Ctrl+V 按剪切或复制粘贴"') : btn('importHub','导入资料','upload','green')}
       ${btn('docMore','','ellipsis-vertical','icon','aria-label="目录操作"')}</div></div>
     <div class="dmBar" id="dmTools">
-      <select id="docState" aria-label="筛选状态">${opts([['','全部状态'],['pending','待处理'],['risk','需回查'],['failed','处理失败'],['ready','已就绪']],docStatus)}</select>
+      <select id="docState" aria-label="筛选状态">${opts([['','全部状态'],['pending','待处理'],['risk','机器提示'],['failed','处理失败'],['ready','已就绪']],docStatus)}</select>
       <select id="docSort" aria-label="排序">${opts([['name','按名称'],['mtime','最近修改'],['size','从大到小']],docSort)}</select>
       ${filtering ? btn('clearDocs','清除筛选','x','link') : ''}
       <div class="toggle">${['list','grid'].map((v,i)=>btn('docView','',i?'grid-2x2':'list',docView===v?'sel':'',keyAttr(v)+' aria-label="'+(i?'网格':'列表')+'"')).join('')}</div>
     </div>
     <div class="dmBar" id="dmBatch" hidden></div>
     <div id="filelist">${all.length ? `<div class="${grid?'filegrid':'panel doclist'}">${shown.slice(0,rendered).map(row).join('')}</div>` :
-    empty('inbox', filtering?'没有匹配的资料':'当前目录暂无资料',filtering?'清除筛选后可查看全部内容':dirPath?'Ctrl+V 按剪切或复制粘贴，拖放保留原件':'点击左侧 ＋ 新建知识库')}
+    empty('inbox', filtering?'没有匹配的资料':'当前目录暂无资料',filtering?'清除筛选后可查看全部内容':dirPath?'拖入文件可复制到这里，也可以拖入视频链接或点击「视频下载」':'点击左侧 ＋ 新建知识库')}
     ${all.length ? `<small id="dmCount">共 ${all.length} 项</small>` : ''}</div>
     </section>`;
   $('#docState').onchange = e => { docStatus=e.target.value; docs(); };
@@ -1035,7 +1165,15 @@ function bindDrop(zone,target) {
         const paths=actionPaths(dragged); dragged=null;
         if(paths.every(p=>docParent(p)===target))return;
         await finishDoc('move',paths,{target});
-      } else await upload(await droppedFiles(e.dataTransfer),target);
+      } else {
+        const dt=e.dataTransfer;
+        if(!dt.types.includes('Files')) {
+          const link=videoLink(dt.getData('text/uri-list') || dt.getData('text/plain'));
+          if(link) return openFetchModal(target,link);
+          return say('请拖入本地文件或视频网址');
+        }
+        await upload(await droppedFiles(dt),target);
+      }
     }catch(err){fail(err);}
   };
 }
@@ -1091,111 +1229,55 @@ function selectCourse(k) {
 
 /* ==================== Output Style Studio ==================== */
 const STYLE_MODE = [
-  ['自动判断', '适用：不确定选哪档时（推荐）。单章/单份 ≤250 页自动走轻量直读，整门课跨多文件自动走深度全量'],
-  ['轻量直读', '适用：单章或单份 15–250 页讲义/PPT 复习出精讲（性价比最高，~6–10 分钟）。按疑点分级，核心内容不清才看原图，自动抓角标重点；不留持久化卡片'],
-  ['深度全量', '适用：整门课/跨多文件建档复用、防长尾图表与隐性考点遗漏（~20–25 分钟）。按风险看图建卡归档，首轮已看图正常页免重复看图'],
-  ['严格全图', '适用：容错极低的终版资料、拍照课件/手写扫描件等文本层不可信场景（耗时约深度全量 2 倍）。每页两轮对照原图复核，不合并重复页'],
+  ['自动判断', '推荐。先看目标、章节、公式与图形。简单资料可跨文件直读，混合课件按单元简记、建卡或两轮核图。'],
+  ['轻量直读', '连续读完指定范围，按章列出主题和可能漏项。疑难页按需核图，不建立完整知识卡。含音视频请用全量模式。'],
+  ['深度全量', '适合系统复习。连续推导可以共用讲解，逐页保留依据、公式与疑点，按风险核图和复核。'],
+  ['严格全图', '可视文档逐页两轮看整图，不合并重复页。首轮提取，次轮查漏纠错。纯文字按段复核，媒体按时间轴处理。'],
 ];
 const STYLE_FORMAT = [
+  ['自动选择','根据任务和客户端能力选择'],
   ['Markdown 文件 (.md)', '排版清晰，完美支持公式与表格（推荐）'],
   ['Word 文档 (.docx)', '适合二次编辑、批注或直接打印'],
   ['PDF 文档 (.pdf)', '版式固定，适合平板阅读与分享'],
   ['仅在对话中展示', '不额外生成本地文件，直接在线阅读'],
 ];
-const STYLE_SCOPE_HINTS = ['全部内容', '第 1-3 章', '前一半章节', '仅重点与例题', '指定页码（如 p.1-50）'];
 const STYLE_DETAIL = [
   ['精炼摘要', '只保留主干结论与核心要点，适合快速浏览'],
   ['标准精讲', '结构清晰、重点展开，适合系统学习（推荐）'],
   ['全面详述', '保留完整细节、前提条件与展开说明'],
 ];
-const STYLE_TONE = [
-  ['循序讲解', '按知识脉络由浅入深，把前因后果讲顺'],
-  ['结论先行', '先给核心结论与要点，再按需补充细节'],
-  ['推导与原理', '侧重定义、公式、适用条件与推导步骤'],
-  ['大纲清单', '强层级分点呈现，一眼看清整体框架'],
-];
-const STYLE_ADDONS = [
-  ['重点标注', '优先突出资料中的核心与高频重点'],
-  ['表格对比', '用表格归纳并列项与概念异同'],
-  ['易混辨析', '专门区分容易混淆的概念与边界条件'],
-  ['来源标注', '保留对应文件与页码出处，方便回查原件'],
-  ['举例说明', '用具体例子或类比辅助理解抽象内容'],
-  ['配套练习', '针对核心内容附少量练习或自测题'],
-];
-const STYLE_HINTS = ['语言简洁，避免冗长段落', '关键概念与结论加粗', '公式单独列出并写清适用条件', '文末附核心要点回顾'];
 const STYLE_DEFAULT = () => ({ mode: '自动判断', scope: '全部内容', format: 'Markdown 文件 (.md)', detail: '标准精讲', tone: '循序讲解', addons: ['重点标注', '表格对比', '易混辨析', '来源标注'], custom: '' });
 
 function buildPromptText(s, course) {
   const target = course ? `《${display(course)}》` : '当前资料';
   const scope = (s.scope || '全部内容').trim();
+  const mode = s.mode || '自动判断';
+  const lite = '轻量直读用 read_pages 带 plan_id，从计划起始页沿 next_page 读至空。保留角标和异色，pending_local 等待后重读或整页核图并 save_visual_check，R3 核 original_image 并 save_visual_check，未解项内部记录 partial 和页码，R2 先看上下文。对照 topic、missing_sections 和 checks.sections.review_hints 核查章节。';
+  const full = '全量沿用返回的 job，不重复 full_start。full_prepare 至 pending=0，仅对待处理单元 full_read 分批分析，按 required 调 page_image，save_batch 检查 retry，完成 full_status.review，连续推导可在 save_batch 用 chapter、note、parts 共享说明，每页单列依据。没有有效严格复核记录的严格页第二轮按 verify 和 cross_check 查错。长篇 chapter_save，再 full_report(job, overview, plan_id=本次计划号) 查缺口。';
   const modeGuide = {
-    '自动判断': '按范围规模自动选择轻量直读（read_pages，约15–250页）或深度全量（full_start，整门课/跨多文件），禁止先 search 探路再重复读取。轻量时risk_pages仅候选，visual_check仅复用相同已核疑点，新冲突仍核图，核图后save_visual_check，全部疑点核实才传resolved；优先核image_pages，R2先对照上下文，R1通常跳过。仅核正文无法确认的核心公式、关键图表、纯图，每页最多一次original_image，未解标页码',
-    '轻量直读': '采用轻量直读模式（使用 read_pages 顺序读取紧凑正文、badges 角标重点与 risk_pages，risk_pages仅候选，visual_check仅复用相同已核疑点，新冲突仍核图，核图后save_visual_check，全部疑点核实才传resolved；优先核image_pages，R2先对照上下文，R1通常跳过。仅核正文无法确认的核心公式、关键图表、纯图，每页最多一次original_image，未解标页码，保留异色与角标，pending_local等核验后重读或逐页查原图，不启动 full_start 重流程）',
-    '深度全量': '采用深度全量模式（按“事实底座 + 教学精修”两段式走 full_start，默认 balanced：首轮已看原图且无 doubts/抽检/portable 的单元自动免二轮重复看图）',
-    '严格全图': '采用严格全图模式（走 full_start 且 mode="strict"，每页两轮对照原图全面复核，不合并重复页）',
-  }[s.mode || '自动判断'] || s.mode;
+    '自动判断': '按 summary_plan 返回的 mode 选择一条流程。混合任务跟随 depth，lite 单元可简记，strict 单元没有有效严格复核记录时两轮核图。' + lite + full,
+    '轻量直读': lite,
+    '深度全量': 'balanced 按风险核图。' + full,
+    '严格全图': 'strict 认可同版已完成的严格复核，其他可视文档页逐页两轮看整图，不合并重复页。纯文字按段复核，媒体按时间轴。' + full,
+  }[mode];
   const parts = [
     `请基于本地知识库整理${target}（总结范围：${scope}）：`,
-    `- 分析模式：${modeGuide}`,
+    `- 分析模式：${mode}。先 library 定位，再 summary_plan，传入本次 mode 和各项 style。章节先定位页码。保留 plan_id。${modeGuide}`,
     `- 保存格式：${s.format || 'Markdown 文件 (.md)'}`,
     `- 内容详略：${s.detail}`,
     `- 组织方式：${s.tone}`,
-    `- 附加模块：${s.addons.length ? s.addons.join('、') : '仅保留核心内容'}`,
-    '- 基本要求：严格忠于原件，不遗漏重要知识点与标记重点，超出原件的解释请单独标注。',
+    '- 基本要求：按范围完整分析，按详略组织成品，补充解释单独标注。',
+    '- 公式 R0 直接使用，R1 只恢复排版，不额外看图。R2 用同页原文消歧（至少6字，轻量 summary_check 的 formula_context 按页序字符串传，深度填卡片 reason），仍不明则核图。R3 必须核图，纯文字未解标疑点。严格模式仍两轮核图。保留符号与条件，分式用数学块，勿凭常识补式。',
+    '- 精炼摘要和仅重点与例题允许压缩一般细节，仍须覆盖核心结论和标星重点。formula_conflicts 表示公式符号或上下标存在差异，先对照原件修正，不能用 omissions 跳过。',
+    '- 交付前用 verify_facts 按 next_start 分批查证，处理 review 后再 summary_check(plan_id, body=成品全文, stars=标星重点原文列表, output_format=实际格式)。漏项补齐重查，误报、摘要取舍与未解项按编号逐项说明并披露。仅 complete=true 才能称通过。',
   ];
-  if ((s.custom || '').trim()) parts.push(`- 补充要求：${s.custom.trim()}`);
+  if ((s.custom || '').trim()) parts.push(`- 用户自定义要求（优先）：${s.custom.trim()}`);
+  if(s.format==='自动选择')parts.push('根据任务和客户端能力选择 Word 文档 (.docx)、Markdown 文件 (.md)、PDF 文档 (.pdf) 或仅在对话中展示。验收时传上述实际格式名称，不传自动选择。');
+  parts.push(Studio.instructions(s));
   return parts.join('\n');
 }
 
-function stylePage() {
-  if (!styleDraft) styleDraft = Object.assign(STYLE_DEFAULT(), structuredClone(D.style || {}));
-  const s = styleDraft;
-  const libs = shelves();
-  if (!styleCourse && libs.length) styleCourse = libs[0][0];
-  const radioGrid = (group, items, val, cols = '') =>
-    `<div class="choiceGrid ${cols}">${items.map(([k, desc]) => `<button type="button" class="choice ${val === k ? 'on' : ''}" data-do="pickStyle" data-k="${esc(group)}" data-v="${esc(k)}"><b>${esc(k)}</b><small>${esc(desc)}</small></button>`).join('')}</div>`;
-  const chipList = STYLE_ADDONS.map(([k, desc]) => {
-    const on = s.addons.includes(k);
-    return `<button type="button" class="pill ${on ? 'on' : ''}" data-do="toggleAddon" data-k="${esc(k)}" title="${esc(desc)}">${on ? I('check', 'sm') : ''}${esc(k)}</button>`;
-  }).join('');
-  const scopeHints = STYLE_SCOPE_HINTS.map(h => `<button type="button" class="hintChip" data-do="pickStyle" data-k="scope" data-v="${esc(h)}">${esc(h)}</button>`).join('');
-  const hintList = STYLE_HINTS.map(h => `<button type="button" class="hintChip" data-do="addHint" data-k="${esc(h)}">+ ${esc(h)}</button>`).join('');
-
-  mainTarget().innerHTML =
-    pagehead('输出样式', '配置整理范围、分析模式与排版风格，右侧实时生成指令并可一键复制。', btn('resetStyle', '恢复默认', 'refresh-cw', 'white') + btn('saveStyle', '保存为默认', 'check', 'green'))
-    + `<div class="styleStudio">
-      <div class="styleMain">
-        <section class="panel">
-          <div class="stepHead"><span class="stepNum">1</span><div><h2>整理范围与分析模式</h2><p class="sub">先定资料范围，再选轻量直读或全量建档</p></div></div>
-          <span class="subLabel">目标知识库与范围</span>
-          <div class="line">${libs.length ? `<select id="styleCourse" aria-label="目标知识库">${opts(libs, styleCourse)}</select>` : ''}<input id="styleScope" class="grow" maxlength="200" placeholder="例如：全部内容 / 第 1-3 章 / PDF p.24-92" value="${esc(s.scope || '全部内容')}"></div>
-          <div class="hintWrap">${scopeHints}</div>
-          <div class="subGroup"><span class="subLabel">分析模式</span>${radioGrid('mode', STYLE_MODE, s.mode)}</div>
-        </section>
-        <section class="panel">
-          <div class="stepHead"><span class="stepNum">2</span><div><h2>格式与讲解风格</h2><p class="sub">决定交付格式、篇幅密度与行文逻辑</p></div></div>
-          <span class="subLabel">保存格式</span>${radioGrid('format', STYLE_FORMAT, s.format)}
-          <div class="subGroup"><span class="subLabel">内容详略</span>${radioGrid('detail', STYLE_DETAIL, s.detail, 'cols3')}</div>
-          <div class="subGroup"><span class="subLabel">组织方式</span>${radioGrid('tone', STYLE_TONE, s.tone)}</div>
-        </section>
-        <section class="panel">
-          <div class="stepHead"><span class="stepNum">3</span><div><h2>可选模块与补充要求</h2><p class="sub">按需点亮辅助模块，或写下特定要求</p></div></div>
-          <div class="pillWrap">${chipList}</div>
-          <div class="subGroup"><span class="subLabel">补充要求（选填）</span><div class="hintWrap">${hintList}</div><textarea id="styleCustom" rows="3" maxlength="800" placeholder="例如：面向初学者讲得通俗些；公式单独列出并写清适用条件">${esc(s.custom || '')}</textarea></div>
-        </section>
-      </div>
-      <div class="panel styleAside">
-        <div class="between"><h2>指令预览</h2><span class="tag">${esc(s.mode || '自动判断')}</span></div>
-        <p class="sub">保存后客户端自动读取，也可直接复制发送</p>
-        <pre class="promptPreview" id="stylePreview">${esc(buildPromptText(s, styleCourse))}</pre>
-        <div class="line gap">${btn('copyStyle', '一键复制指令', 'copy', 'green')}${btn('saveStyle', '保存默认', 'check', 'white')}</div>
-      </div>
-    </div>`;
-
-  $('#styleScope').oninput = e => { styleDraft.scope = e.target.value; $('#stylePreview').textContent = buildPromptText(styleDraft, styleCourse); };
-  $('#styleCustom').oninput = e => { styleDraft.custom = e.target.value; $('#stylePreview').textContent = buildPromptText(styleDraft, styleCourse); };
-  if ($('#styleCourse')) $('#styleCourse').onchange = e => { styleCourse = e.target.value; $('#stylePreview').textContent = buildPromptText(styleDraft, styleCourse); };
-}
+function stylePage() { Studio.render(); }
 
 /* ==================== Settings, Modals & Import ==================== */
 function stateBox() {
@@ -1364,6 +1446,7 @@ function importHubModal() {
       </div>
     </div>`, btn('close', '关闭'));
   dlg.task = {
+    fetchModal: () => openFetchModal($('#hubShelf').value),
     hubPickFile: () => chooseFiles($('#hubShelf').value),
     dmPickFolder: () => chooseFiles($('#hubShelf').value,true),
     hubOpenDir: () => api('openShelf', { shelf: $('#hubShelf').value }),
@@ -1373,7 +1456,7 @@ function importHubModal() {
 function importBox(k) {
   if (uploading) return say('正在导入，请稍候');
   modal('导入到 ' + (k === inbox ? '自动归类投递箱' : display(k)), `<div class="drop">${icon('upload')}<h3>拖放文件或选择资料</h3><small>图片、PDF、PPTX、DOCX、TXT 和 MD</small><div class="line">${btn('pick', '移动文件', 'files', 'green') + btn('directory', '移动文件夹', 'folder-plus')}</div></div>
-  <p class="sub gap">按钮移动导入，拖放复制到 Documents / ${esc(k)}，跳过同名文件。音视频优先使用同名 SRT、VTT、ASS 或内嵌字幕，无字幕时段由本机转写。</p>`);
+  <p class="sub gap">按钮移动导入，拖放复制到 Documents / ${esc(k)}，跳过同名文件。音视频优先使用同名 SRT、VTT、ASS 或内嵌字幕，无字幕时段由本机转写。</p>`,btn('fetchModal','视频下载','download','white',keyAttr(k)));
   dlg.task={pick:()=>chooseFiles(k),directory:()=>chooseFiles(k,true)};
   $('.drop').ondragover = e => e.preventDefault();
   $('.drop').ondrop = e => { e.preventDefault(); upload([...e.dataTransfer.files], k).catch(fail); };
@@ -1551,14 +1634,28 @@ async function transcriptView(index, raw, cursor) {
   );
 }
 
-function openFetchModal() {
+function videoLink(text) {
+  const links = /https?:\/\/[^\s<>"“”‘’【】，。！？、；：（）《》]+/gi;
+  for (const [match] of text.matchAll(links)) {
+    let link = match.replace(/[.,;!?'…]+$/u, '');
+    for (const [left,right] of ['()', '[]', '{}']) {
+      while (link.endsWith(right) && link.split(right).length > link.split(left).length)
+        link = link.slice(0,-1);
+    }
+    if (URL.canParse(link)) return link;
+  }
+  return '';
+}
+function openFetchModal(target = '', url = '') {
   clearInterval(fetchTimer);
   const ls = [...shelves(), [inbox, '00_自动归类（投递箱）']];
-  const defShelf = current || ls[0]?.[0] || inbox;
-  const t = modal('视频链接导入', `
-    <p class="sub">输入 B 站、YouTube、公开课或直链等视频网址，自动解析并下载到指定文件夹，同时尝试拉取可用字幕。</p>
+  const [shelf,...parts] = target.split('/');
+  const defShelf = shelf || current || ls[0]?.[0] || inbox;
+  if (shelf && !ls.some(([key])=>key===shelf)) return say('目标知识库已变化，请刷新后重试');
+  const t = modal('视频下载', `
+    <p class="sub">可直接粘贴整段分享文字，自动提取第一个有效网址。请确认链接和保存位置后再下载。</p>
     <label for="fUrl">视频网址</label>
-    <div class="line"><input id="fUrl" style="flex:1;min-width:220px" placeholder="https://www.bilibili.com/video/... 或 YouTube 链接">${btn('probeUrlBtn', '先解析', 'search', 'white')}</div>
+    <div class="line"><input id="fUrl" style="flex:1;min-width:220px" placeholder="粘贴视频网址或带链接的分享文字">${btn('probeUrlBtn', '先解析', 'search', 'white')}</div>
     <div id="fPreview" class="sub gap"></div>
     <label for="fShelf">目标知识库</label>
     <select id="fShelf">${opts(ls, defShelf)}</select>
@@ -1567,16 +1664,46 @@ function openFetchModal() {
     <label for="fQual">清晰度</label>
     <select id="fQual">${opts([['720p', '720p（推荐，清晰且省空间）'], ['1080p', '1080p 高清'], ['audio', '仅音频（m4a）']], '720p')}</select>
     <label style="display:flex;align-items:center;gap:8px;margin-top:12px;cursor:pointer"><input id="fSubs" type="checkbox" checked style="width:auto">同时下载可用字幕（本地免转写、速度更快）</label>
-    <div id="fProg" class="gap"></div>
-    <div id="err" class="sub gap" style="color:#b42318"></div>`, btn('close', '关闭') + btn('startFetchBtn', '解析并下载', 'download', 'green'));
+    <div id="fProg" class="gap"></div>`, btn('close', '关闭') + btn('startFetchBtn', '解析并下载', 'download', 'green'));
 
+  const input = $('#fUrl');
+  input.value = url;
+  input.focus();
+  function selectedLink() {
+    const link = videoLink(input.value);
+    if (!link) throw Error('未识别到视频网址，请粘贴包含 http:// 或 https:// 的链接');
+    input.value = link;
+    return link;
+  }
+  input.onpaste = e => {
+    // Read before a single-line input strips newlines between the URL and caption.
+    const link = videoLink(e.clipboardData?.getData('text/plain') || '');
+    if (!link) return;
+    e.preventDefault();
+    input.value = link;
+    input.dispatchEvent(new Event('input'));
+  };
+  input.oninput = e => {
+    if (!e.isComposing && e.inputType !== 'deleteContentBackward' && (e.data?.length !== 1 || !e.inputType)) {
+      const link = videoLink(input.value);
+      if (link) input.value = link;
+    }
+    $('#fPreview').textContent = '';
+    $('#err').textContent = '';
+  };
+  $('#fSub').value = parts.join('/');
+  $('#fShelf').onchange = () => { $('#fSub').value = ''; };
+  const active = () => t === modalRev && dlg.open;
   const pollFetch = async () => {
-    if (t !== modalRev || !dlg.open) { clearInterval(fetchTimer); return; }
+    if (!active()) return;
     try {
       const st = await api('fetchStatus');
+      if (!active()) return;
       const box = $('#fProg');
       if (!box) return;
+      $('[data-do=startFetchBtn]').disabled = st.running;
       if (st.running) {
+        fetchTimer = setTimeout(pollFetch, 800);
         const stageText = st.stage === 'probing' ? '正在解析视频信息…' : st.stage === 'merging' ? '正在合并音视频与字幕…' : `正在下载 · ${st.percent || 0}%${st.total ? `（${bytes(st.downloaded)} / ${bytes(st.total)}）` : ''}${st.speed ? ` · ${bytes(st.speed)}/s` : ''}`;
         box.innerHTML = `<div class="progHead"><div class="between"><span>${esc(stageText)}</span><b>${st.percent || 0}%</b></div><span class="track"><i style="width:${st.percent || 0}%"></i></span></div>`;
       } else if (st.stage === 'done' && st.result) {
@@ -1591,26 +1718,26 @@ function openFetchModal() {
         if ($('#err')) $('#err').textContent = st.error || '下载失败';
       }
     } catch (_) {
-      clearInterval(fetchTimer);
+      if(active()) $('#err').textContent = '无法获取下载进度，请重新打开视频下载查看';
     }
   };
 
   dlg.task = {
     probeUrlBtn: async () => {
       if ($('#err')) $('#err').textContent = '';
+      const url = selectedLink();
       $('#fPreview').textContent = '正在解析链接…';
-      const info = await api('probeUrl', { url: $('#fUrl').value });
+      const info = await api('probeUrl', { url });
+      if (!active() || input.value !== url) return;
       $('#fPreview').innerHTML = `<div class="progHead"><b>${esc(info.title)}</b><small class="sub">${esc(info.site)}${info.uploader ? ' · ' + esc(info.uploader) : ''} · ${fmtDur(info.duration)}${info.subtitles?.length ? ' · 可用字幕：' + esc(info.subtitles.join(', ')) : ' · 未检测到外挂字幕'}</small></div>`;
     },
     startFetchBtn: async () => {
       if ($('#err')) $('#err').textContent = '';
-      await api('fetchUrl', { url: $('#fUrl').value, shelf: $('#fShelf').value, subfolder: $('#fSub').value, quality: $('#fQual').value, subtitles: $('#fSubs').checked });
-      clearInterval(fetchTimer);
-      await pollFetch();
-      fetchTimer = setInterval(pollFetch, 800);
+      await api('fetchUrl', { url: selectedLink(), shelf: $('#fShelf').value, subfolder: $('#fSub').value, quality: $('#fQual').value, subtitles: $('#fSubs').checked });
+      if (active()) { clearTimeout(fetchTimer); await pollFetch(); }
     },
   };
-  api('fetchStatus').then(st => { if (st.running) { pollFetch(); fetchTimer = setInterval(pollFetch, 800); } }).catch(() => {});
+  api('fetchStatus').then(st => { if (active() && st.running) pollFetch(); }).catch(() => {});
 }
 
 async function welcome() {
@@ -1817,7 +1944,7 @@ async function act(el) {
     case 'shelfFolder': return api('openShelf', { shelf: k });
     case 'memoryWindow': return api(a);
     case 'importHub': return importHubModal();
-    case 'fetchModal': return openFetchModal();
+    case 'fetchModal': return openFetchModal(k);
     case 'purgeRemoved': return modal('清理已移除文件的缓存', '<p>仅清理已经从资料夹移走或删除的文件所残留的索引、转写、关键帧图片与向量缓存。</p><p class="sub gap">不会删除当前库内任何原始资料、现有索引或历史分析报告。</p>', btn('close', '取消') + btn('purgeNow', '确认清理', 'trash', 'green'));
     case 'purgeNow': {
       const r = await api('purgeRemoved');
@@ -1910,13 +2037,9 @@ async function act(el) {
     case 'collection': return selectCourse(k);
     case 'cd': return selectCourse(k || '');
     case 'docView': docView = k; docs(); return;
-    case 'pickStyle': if (styleDraft) { styleDraft[k] = v; stylePage(); } return;
-    case 'toggleAddon': if (styleDraft) { const i = styleDraft.addons.indexOf(k); if (i >= 0) styleDraft.addons.splice(i, 1); else styleDraft.addons.push(k); stylePage(); } return;
-    case 'addHint': if (styleDraft) { const cur = (styleDraft.custom || '').trim(); if (!cur.includes(k)) styleDraft.custom = cur ? cur + '；' + k : k; stylePage(); } return;
-    case 'resetStyle': styleDraft = STYLE_DEFAULT(); stylePage(); return say('已恢复默认设置，记得点击保存');
-    case 'saveStyle': D.style = await api('saveStyle', styleDraft); styleDraft = structuredClone(D.style); return say('默认输出样式已保存，AI 将自动读取');
+    case 'resetStyle': Studio.reset(); return say('已恢复默认设置，记得点击保存');
+    case 'saveStyle': D.style = await api('saveStyle', styleDraft); styleDraft = structuredClone(D.style); return say('默认归纳设置已保存，使用 summary_plan 的助手将沿用此设置');
     case 'styleFor': styleCourse = k || ''; return go('style');
-    case 'copyStyle': await navigator.clipboard.writeText(buildPromptText(styleDraft || D.style, styleCourse)); return say('已复制整理指令，可直接粘贴发送');
     case 'new': modal('新建知识库', '<label for="name">一级实体文件夹名称</label><input id="name" maxlength="90" placeholder="例如 高等数学">', btn('close', '取消') + btn('create', '创建', 'plus', 'green')); $('#name').focus(); return;
     case 'create': return mutation('create', { shelf: $('#name').value.trim() });
     case 'manualImport': return importBox($('#shelf').value);
@@ -1935,10 +2058,9 @@ async function act(el) {
       const groups = q.live_groups || [];
       const total = q.live_total || 0;
       const failed = q.live_failed || 0;
-      const risk = q.live_risk || 0;
       const err = D.monitor.info.error || '';
       const conflicts = q.possible_conflicts?.length || 0;
-      const head = `<div class="progHead"><div class="between"><span>实时需回查原图页面</span><b>${total} 页</b></div><small class="sub">检出疑点 ${risk} 页 · 提取或核验超长 ${failed} 页${conflicts ? ` · 跨页冲突 ${conflicts} 组` : ''} · 实时更新 ${esc(q.live_at || '')}</small></div>`;
+      const head = `<div class="progHead"><div class="between"><span>待回查原图</span><b>${total} 页</b></div><small class="sub">机器提示 ${q.machine_total} 页 · 已严格复核排除 ${q.covered_total} 页 · 归纳疑点 ${q.card_doubts} 页（重合只计一次） · 异常 ${failed} 页${conflicts ? ` · 跨页冲突 ${conflicts} 组` : ''} · 实时更新 ${esc(q.live_at || '')}</small></div>`;
       const errBox = err ? `<div class="doc gap" style="border-color:#e8c5c5;background:#fff7f7;color:#992b2b">后台报错：${esc(err)}</div>` : '';
       const byCourse = new Map();
       for (const g of groups) {
@@ -1953,15 +2075,14 @@ async function act(el) {
       }
       const courses = [...byCourse.values()].sort((a, b) => (b.failed + b.risk) - (a.failed + a.risk));
       const list = courses.length ? courses.map(c => {
-        const cBadges = (c.failed ? chip('超长/异常 ' + c.failed, 'amber') : '') + (c.risk ? chip('疑点 ' + c.risk, '') : '');
+        const cBadges = (!c.failed && !c.risk ? chip('已复核') : '') + (c.failed ? chip('超长/异常 ' + c.failed, 'amber') : '') + (c.risk ? chip('疑点 ' + c.risk, '') : '');
         const inner = c.files.map(g => {
           const fBadges = (g.failed ? chip('超长 ' + g.failed, 'amber') : '') + (g.risk ? chip('疑点 ' + g.risk, '') : '');
-          if (g.pages.length === 1 && g.pages[0].page === 1) {
-            return `<div class="between healthFile"><span class="clip" title="${esc(g.pages[0].reason)}">${esc(g.sub)}</span><span class="line">${fBadges}${link('open', '核对原图', `data-id="${esc(g.id)}" data-n="1"`)}</span></div>`;
-          }
-          const chips = g.pages.slice(0, 80).map(p => `<button type="button" class="pageChip ${p.kind === 'risk' ? '' : 'warn'}" data-do="open" data-id="${esc(g.id)}" data-n="${p.page}" title="${esc(p.reason)}">第 ${p.page} 页</button>`).join('');
-          const more = g.pages.length > 80 ? `<small class="sub">其余 ${g.pages.length - 80} 页可点击右侧“打开文件”逐页查看</small>` : '';
-          return `<details class="healthSub"><summary><span class="clip">${esc(g.sub)}</span><span class="line">${fBadges}${link('open', '打开文件', `data-id="${esc(g.id)}" data-n="${g.pages[0]?.page || 1}"`)}</span></summary><div class="pageChips">${chips}</div>${more}</details>`;
+          const pageButton = p => `<button type="button" class="pageChip ${['risk','doubt'].includes(p.kind)?'':'warn'}" data-do="open" data-id="${esc(g.id)}" data-n="${p.page}" title="${esc(p.reason)}">第 ${p.page} 页</button>`;
+          const notes = g.pages.filter(p=>p.kind==='doubt').map(p=>`<div class="line gap">${pageButton(p)}<span style="flex:1;overflow-wrap:anywhere;color:var(--ink-2);font-size:14px;line-height:1.6">${esc(p.reason)}</span></div>`).join('');
+          const chips = g.pages.filter(p=>p.kind!=='doubt').map(pageButton).join('');
+          const done = g.covered?.length ? `<details class="gap"><summary>已严格复核的机器提示 · ${g.covered.length} 页</summary><div class="pageChips">${g.covered.map(pageButton).join('')}</div></details>` : '';
+          return `<details class="healthSub"><summary><span class="clip">${esc(g.sub)}</span><span class="line">${fBadges || chip('已复核')}${link('open', '打开文件', `data-id="${esc(g.id)}" data-n="${g.pages[0]?.page || g.covered?.[0]?.page || 1}"`)}</span></summary>${notes}${chips?`<div class="pageChips">${chips}</div>`:''}${done}</details>`;
         }).join('');
         return `<details class="healthGroup"><summary><span class="line">${I('folder')}<b>${esc(c.name)}</b><small class="sub">${c.files.length} 个文件</small></span><span class="line">${cBadges}${I('chevron-down')}</span></summary><div class="healthBody">${inner}</div></details>`;
       }).join('') : '<p class="sub gap">当前没有需要回查原图的疑点或异常页面。</p>';
@@ -2022,11 +2143,28 @@ document.addEventListener('click', async e => {
   }
 });
 
-async function poll() {
+function paintWork() {
+  if ($('#workMini')) $('#workMini').innerHTML = compactWork();
+  if ($('.hero')) $('.hero').innerHTML = hero();
+  if ($('#liveProgress')) detailProgress(true);
+  if ($('#state')) $('#state').innerHTML = stateBox();
+}
+
+async function poll(brief = false) {
   if (polling || !D) return;
   polling = true;
   try {
-    const p = await api('pulse');
+    const wasActive = Boolean(currentWork());
+    let p = await api('pulse', {brief});
+    if (brief && wasActive && !p.manual.running && !p.monitor.busy) {
+      p = await api('pulse');
+    }
+    if (!p.signature) {
+      manual = p.manual;
+      Object.assign(D.monitor, p.monitor);
+      paintWork();
+      return;
+    }
     showUpdate(p.update);
     const done = manual.running && !p.manual.running;
     const dlDone = D.download?.running && !p.download?.running && p.download?.stage === 'done';
@@ -2039,7 +2177,10 @@ async function poll() {
     if (done) say(manual.message);
     if (dlDone) say('后台模型下载完成');
     const sig = p.signature.join();
-    if (!dlg.open && !document.hidden && !busy && !$('#dmPopup, #dmName') && !(view==='docs' && ($('.drawer.open') || dragged)) && !document.activeElement?.matches('select,#wbQ') && (done || lastSig !== sig || p.files !== files.size || p.chunks !== D.chunks)) {
+    const finished = wasActive && !currentWork();
+    if ($('#liveProgress') && !busy && (finished || done || lastSig !== sig)) {
+      await refresh();
+    } else if (!dlg.open && !document.hidden && !busy && !$('#dmPopup, #dmName') && !(view==='docs' && ($('.drawer.open') || dragged)) && !document.activeElement?.matches('select,#wbQ') && (finished || done || lastSig !== sig || p.files !== files.size || p.chunks !== D.chunks)) {
       const old = C().log[0]?.seq;
       await refresh();
       if (C().log[0] && old !== C().log[0].seq) say('已归档到 ' + C().log[0].dst);
@@ -2050,8 +2191,7 @@ async function poll() {
       }
       lastSig = sig;
     }
-    if ($('.hero') && !dlg.open) $('.hero').innerHTML = hero();
-    if ($('#state')) $('#state').innerHTML = stateBox();
+    paintWork();
   } catch (e) {
     fail(e);
   } finally {
@@ -2075,7 +2215,14 @@ async function connect() {
 }
 
 connect().catch(e => { panel.innerHTML = empty('circle-alert', '无法读取本机数据', e.message, btn('diagnose', '运行诊断') + btn('backups', '备份与恢复')); });
-setInterval(() => { if ($('#updateDetails') || manual.running || D?.download?.running || ++tick2 % 4 === 0) poll(); }, 3000);
+setInterval(() => {
+  if (!D || document.hidden) return;
+  tick2++;
+  const active = Boolean(currentWork() || $('#liveProgress'));
+  const period = $('#updateDetails') || D.download?.running ? 3 : active ? 6 : 12;
+  if (tick2 % period === 0) poll();
+  else if (active || tick2 % 3 === 0) poll(true);
+}, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 document.addEventListener('keydown', e => {
   if (e.key === '/' && !dlg.open && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
