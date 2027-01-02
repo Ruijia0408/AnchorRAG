@@ -12,7 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 class StudyStudio(unittest.TestCase):
     def test_local_workflow(self):
         with tempfile.TemporaryDirectory() as folder:
-            env = dict(os.environ, ANCHORRAG_DATA=folder, ANCHORRAG_MODELS=str(Path(folder)/'models'))
+            # Exercise an alias even when the Windows runner supplies a canonical TEMP path.
+            root = Path(folder)
+            alias = root / '..' / root.name
+            env = dict(os.environ, ANCHORRAG_DATA=str(alias), ANCHORRAG_MODELS=str(root / 'models'))
             subprocess.run([sys.executable, '-X', 'utf8', __file__, '--exercise'], env=env, check=True)
 
 
@@ -23,7 +26,9 @@ def exercise():
     import study_studio as studio
     import summary_flow
     check = unittest.TestCase()
-    assert lib.docs.is_relative_to(Path(os.environ['ANCHORRAG_DATA']))
+    expected = Path(os.environ['ANCHORRAG_DATA']).resolve(strict=True) / 'Documents'
+    if lib.docs.resolve() != expected:
+        raise AssertionError('Expected the isolated Documents directory')
     folder = lib.docs/'demo'
     folder.mkdir(parents=True)
     file = 'demo/book.pdf'

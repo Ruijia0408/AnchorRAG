@@ -160,7 +160,9 @@ def exercise():
     import library3 as lib
     from summary_flow import summary_plan, summary_check
 
-    assert lib.docs.is_relative_to(Path(os.environ['ANCHORRAG_DATA']))
+    expected = Path(os.environ['ANCHORRAG_DATA']).resolve(strict=True) / 'Documents'
+    if lib.docs.resolve() != expected:
+        raise AssertionError('Expected the isolated Documents directory')
     lib.docs.mkdir(exist_ok=True, parents=True)
     file = 'sample.pdf'
     point = 'The speed of sound depends on temperature and the medium.'
