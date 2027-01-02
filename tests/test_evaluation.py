@@ -288,6 +288,7 @@ class RetrievalQuality(unittest.TestCase):
 
     def test_neighbor_revision_scope_and_overlap(self):
         from anchor_qa import nearby
+        from retrieval_evidence import Scope
         import sqlite3
         with TemporaryDirectory() as temp,closing(sqlite3.connect(':memory:')) as db:
             root=Path(temp)
@@ -299,11 +300,13 @@ class RetrievalQuality(unittest.TestCase):
                 db.execute('insert into vec values(?,?)',(n,str(n)))
             hits=[dict(file='book.pdf',page=2,part=1,text='2')]
             key=lambda _: 'revision'
-            self.assertEqual([p['page'] for p in nearby(db,root,root,hits,key)],[1,3])
-            self.assertEqual(nearby(db,root,root/'other',hits,key),[])
-            self.assertEqual(nearby(db,root,root,hits,lambda _: 'changed'),[])
+            # The index stores the original path spelling. Retrieval resolves the scope.
+            folder = Scope.resolve(root, '', key).folder
+            self.assertEqual([p['page'] for p in nearby(db,root,folder,hits,key)],[1,3])
+            self.assertEqual(nearby(db,root,folder/'other',hits,key),[])
+            self.assertEqual(nearby(db,root,folder,hits,lambda _: 'changed'),[])
             hits.append(dict(file='book.pdf',page=3,part=1,text='3'))
-            self.assertEqual([p['page'] for p in nearby(db,root,root,hits,key)],[1])
+            self.assertEqual([p['page'] for p in nearby(db,root,folder,hits,key)],[1])
 
 
 class FormulaAudit(unittest.TestCase):
