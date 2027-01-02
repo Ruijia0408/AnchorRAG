@@ -1,23 +1,16 @@
 """Personal records. Only this process and the local viewer use these stores."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime
 import json
 import re
-import sqlite3
 import unicodedata
 import uuid
 
 import numpy as np
-import win32crypt
 
 from dbcore import DATA as ROOT
-
-KINDS = {
-    'memory': ('Memory', ['学习情况', '个人偏好', '长期目标', '技术环境', '其他']),
-    'experience': ('Experience', ['编程经验', '项目记录', '问题解决', '错误复盘', '其他']),
-}
+from personal_store import KINDS, connection, decode, reveal, row_for, seal
 
 _RE_WS = re.compile(r'\s+')
 _RE_RECORD_ID = re.compile(r'[me]_[0-9a-f]{16}')
@@ -41,43 +34,8 @@ def clock() -> str:
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
-def seal(data: bytes) -> bytes:
-    return win32crypt.CryptProtectData(data, 'LocalRAG private v1', None, None, None, 1)
-
-
-def reveal(data: bytes) -> bytes:
-    try:
-        return win32crypt.CryptUnprotectData(data, None, None, None, 1)[1]
-    except Exception as exc:
-        raise ValueError('记录解密失败。请使用原 Windows 账户，勿覆盖数据库。') from exc
-
-
-@contextmanager
 def db(kind: str, write: bool = False):
-    if kind not in KINDS:
-        raise ValueError('选择 memory 或 experience')
-    folder = ROOT / KINDS[kind][0]
-    folder.mkdir(exist_ok=True)
-    p = folder / 'records.sqlite'
-    if folder.is_symlink() or folder.is_junction() or p.is_symlink() or not p.resolve().is_relative_to(ROOT.resolve()):
-        raise ValueError('记录库不能重定向')
-    conn = sqlite3.connect(p, timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute('pragma secure_delete=on')
-        conn.execute('pragma temp_store=memory')
-        conn.execute('create table if not exists records(id text primary key, version integer, created text, modified text, payload blob, embedding blob)')
-        if write:
-            conn.execute('begin immediate')
-        with conn:
-            yield conn
-    finally:
-        conn.close()
-
-
-def decode(row) -> dict:
-    data = json.loads(reveal(row['payload']))
-    return {**data, 'id': row['id'], 'version': row['version'], 'created': row['created'], 'modified': row['modified']}
+    return connection(ROOT, kind, write)
 
 
 def brief(d: dict) -> dict:
@@ -88,13 +46,6 @@ def kind_of(record_id: str) -> str:
     if not _RE_RECORD_ID.fullmatch(record_id):
         raise ValueError('无效记录 ID')
     return 'memory' if record_id.startswith('m_') else 'experience'
-
-
-def row_for(c, record_id: str):
-    r = c.execute('select * from records where id=?', (record_id,)).fetchone()
-    if r is None:
-        raise ValueError('未找到记录，可能已经删除')
-    return r
 
 
 def validate(d: dict) -> dict:
@@ -116,7 +67,7 @@ def validate(d: dict) -> dict:
 
 
 def embed(s: str) -> np.ndarray:
-    from rag import vector
+    from retrieval_runtime import vector
 
     return vector(s).astype('<f4')
 
@@ -233,7 +184,7 @@ def recall(query: str, kind: str = 'both', project: str = '', category: str = ''
     rows = list(entries(kind, project, category))
     if not rows:
         return {'hits': []}
-    from rag import terms
+    from retrieval_runtime import terms
 
     v = embed(q)
     words = set(terms(q))
@@ -259,10 +210,5 @@ def recall(query: str, kind: str = 'both', project: str = '', category: str = ''
 
 
 def register(app) -> None:
-    from library3 import exposed
-    from mcp.types import ToolAnnotations
-
-    for fn in (recall, memory_list, memory_get, memory_save, memory_update, memory_delete):
-        ro = fn in (recall, memory_list, memory_get)
-        hints = ToolAnnotations(read_only_hint=ro, destructive_hint=fn in (memory_update, memory_delete), open_world_hint=False)
-        app.tool(annotations=hints)(exposed(fn))
+    from mcp_tools import register_memory
+    register_memory(app)

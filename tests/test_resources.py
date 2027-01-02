@@ -11,6 +11,7 @@ from unittest.mock import patch, Mock
 
 try:
     import rag
+    import retrieval_runtime as runtime
     import structure
     import vision_session as vs
 except ImportError:
@@ -60,7 +61,7 @@ class ResourceTests(unittest.TestCase):
             self.assertNotIn('visual', result)
 
     def test_lru_and_memory_budget(self):
-        with closing(sqlite3.connect(':memory:')) as db, patch.object(rag, '_IDX_CACHE', {}):
+        with closing(sqlite3.connect(':memory:')) as db, patch.object(runtime, '_IDX_CACHE', {}):
             structure.schema(db)
             data = rag.np.arange(4, dtype='float32')
             db.execute("insert into vec values('id','test',?)", (data.tobytes(),))
@@ -71,20 +72,20 @@ class ResourceTests(unittest.TestCase):
             rows, matrix, bm = load('A')
             self.assertIsNone(rows[0][2])
             rag.np.testing.assert_array_equal(matrix[0], data)
-            size = rag._IDX_CACHE['origin','A'][4]
-            with patch.object(rag,'_CORPUS_BUDGET',size*2):
+            size = runtime._IDX_CACHE['origin','A'][4]
+            with patch.object(runtime,'_CORPUS_BUDGET',size*2):
                 load('B')
                 self.assertIs(load('A')[2], bm)
                 load('C')
-                self.assertEqual(list(rag._IDX_CACHE), [('origin','A'), ('origin','C')])
-            with patch.object(rag,'_CORPUS_BUDGET',1):
+                self.assertEqual(list(runtime._IDX_CACHE), [('origin','A'), ('origin','C')])
+            with patch.object(runtime,'_CORPUS_BUDGET',1):
                 self.assertEqual(load('D')[0],rows)
-                self.assertNotIn(('origin','D'),rag._IDX_CACHE)
+                self.assertNotIn(('origin','D'),runtime._IDX_CACHE)
 
     def test_idle_release_after_last_reader_only(self):
         done = threading.Event()
-        with patch.object(rag,'_IDLE_SECONDS',0.05), patch.object(rag,'model') as model, \
-                patch.object(rag,'_IDX_CACHE',{'x':'test'}):
+        with patch.object(runtime,'_IDLE_SECONDS',0.05), patch.object(runtime,'model') as model, \
+                patch.object(runtime,'_IDX_CACHE',{'x':'test'}):
             model.cache_clear.side_effect = done.set
             @rag._managed
             def inner():
@@ -96,7 +97,7 @@ class ResourceTests(unittest.TestCase):
                 self.assertFalse(done.wait(0.09))
             outer()
             self.assertTrue(done.wait(2))
-            self.assertFalse(rag._IDX_CACHE)
+            self.assertFalse(runtime._IDX_CACHE)
 
     @unittest.skipUnless(sys.platform=='win32','Windows only')
     def test_qa_lock_is_exclusive_and_released_on_error(self):

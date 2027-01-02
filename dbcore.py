@@ -11,31 +11,13 @@ import time
 import uuid
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-APP_VERSION = (ROOT / 'VERSION').read_text('utf-8').strip() if (ROOT / 'VERSION').is_file() else '1.0.0'
-def location(key, filename, default):
-    cfg = ROOT / filename
-    value = os.environ.get(key) or (cfg.read_text('utf-8-sig').strip() if cfg.is_file() else '')
-    if not value:
-        return default
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        raise ValueError(f'{filename} 需要绝对路径')
-    return path.resolve()
+from app_paths import (
+    ROOT, APP_VERSION, DATA, MODELS, ENGINE, DOCS, CACHE, REPORTS, BACKGROUND,
+    DB_PATH, location, initialize,
+)
 
-
-DATA = location('ANCHORRAG_DATA', 'data-root.txt', ROOT)
-MODELS = location('ANCHORRAG_MODELS', 'model-root.txt', DATA / 'models')
-ENGINE = DATA / 'engine'
-DOCS = DATA / 'Documents'
-CACHE = DATA / 'Archive'
-REPORTS = DATA / 'Reports'
-BACKGROUND = DATA / 'Background'
-DB_PATH = DATA / 'knowledge.sqlite'
-
-CACHE.mkdir(parents=True, exist_ok=True)
-DOCS.mkdir(exist_ok=True)
-BACKGROUND.mkdir(exist_ok=True)
+# Existing callers expect these directories when opening dbcore.
+initialize()
 
 _RE_WS = re.compile(r'\s+')
 _RE_NON_ALNUM = re.compile(r'[\W_]+')
@@ -142,3 +124,21 @@ def compact_text(text: str) -> str:
 
 def norm_alnum(text: str) -> str:
     return _RE_NON_ALNUM.sub('', text).casefold()
+
+
+@contextlib.contextmanager
+def index_lock(background: Path, *, wait=False, error=InterruptedError, message='索引忙'):
+    """Acquire byte zero before any document reconciliation or index write transaction.
+
+    The caller owns transaction boundaries. Closing the file releases the lock,
+    including on interruption. Only acquisition failures become a busy signal.
+    """
+    import msvcrt
+
+    with (background / 'sync.lock').open('a+b') as handle:
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise error(message) from exc
+        yield

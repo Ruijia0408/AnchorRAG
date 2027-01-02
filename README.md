@@ -1,9 +1,9 @@
 # AnchorRAG — 本地多模态课程知识库与 MCP 服务
 
-[![Version](https://img.shields.io/badge/version-v1.2.0-1E62B0)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.2.1-1E62B0)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**[下载 Windows 稳定版](https://github.com/Ruijia0408/AnchorRAG/releases/latest)** · [查看 1.2.0 更新记录](CHANGELOG.md)
+**[下载 Windows 稳定版](https://github.com/Ruijia0408/AnchorRAG/releases/latest)** · [查看 1.2.1 更新记录](CHANGELOG.md)
 
 在发布页展开 **Assets**，选择安装版（`setup.exe`）、便携版（`portable.zip`）或离线检索模型包（`retrieval.zip`）。下载版本以发布页标注为准。
 
@@ -14,13 +14,13 @@
 
 ---
 
-[运行维护、备份恢复与评测](OPERATIONS.md)
+[运行维护、备份恢复与评测](OPERATIONS.md) · [开发与发布演练](OPERATIONS.md#开发与发布演练)
 
 管理中心的**系统设置**提供运行诊断、备份与恢复、软件更新、使用指引和反馈入口。使用云端 AI 客户端时，客户端请求的片段和图片可能进入云端上下文。
 
 [直接查看安装步骤](#安装与首次使用windows-1011-x64)
 
-## 1.2.0 使用示例
+## 1.2.1 使用示例
 
 - **整理整门课**。在「归纳设置」选好资料范围和课程偏好，再让助手按章节整理。自动模式会区分普通页和含公式、图表的重点页。需要逐页看原图时，选择「严格全图」。
 - **检查讲义里的结论**。让助手用 `verify_facts` 在本次计划范围内逐条对照原文，再用 `summary_check` 检查交付内容。缺少依据、数值冲突或需要核图的项目仍需回查，流程通过不保证每条结论正确。

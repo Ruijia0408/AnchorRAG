@@ -12,17 +12,13 @@ import numpy as np
 import onnxruntime as ort
 
 from dbcore import MODELS, table_exists
+from media_store import audio_schema as schema
 
 VAD = MODELS / 'silero-vad/silero_vad.onnx'
 SHA = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
 
 _RE_PHRASE_PUNCT = re.compile(r'[，。；！？,!?;]|\.(?:\s|$)')
 _RE_TRACK_IDX = re.compile(r'音轨 (\d+)$')
-
-
-def schema(c) -> None:
-    c.execute('create table if not exists vad_span(job text,a integer,b integer,used_a integer,used_b integer,mode text,primary key(job,a,b))')
-    c.execute('create table if not exists word_time(job text,a integer,b integer,sig text,state text,items text,primary key(job,a,b))')
 
 
 @functools.lru_cache(1)
@@ -193,7 +189,9 @@ def backfill(c, gate=None, audio_window=None) -> list[str]:
 
 def _fill(c, gate, audio_window, engine, guard):
     import catalog
-    import speech
+    from media_v1 import stamp
+    from media_decode import pcm
+    from media_timeline import clock
     warnings = []
     rows = c.execute("""
         select l.job,l.path,l.h,l.side,j.source,i.mtime,i.bytes from speech_link l
@@ -205,7 +203,7 @@ def _fill(c, gate, audio_window, engine, guard):
         if not q:
             continue
         p = catalog.safe(Path(path))
-        if not p.is_file() or speech.stamp(p) != (mtime, size, side):
+        if not p.is_file() or stamp(p) != (mtime, size, side):
             continue
         parts = c.execute("""
             select s.a,s.b,s.clean,w.sig from speech_part s left join word_time w using(job,a,b)
@@ -224,11 +222,11 @@ def _fill(c, gate, audio_window, engine, guard):
             track = int(q[1])
             buf = audio_window.take((job, track, a, b)) if audio_window is not None else None
             if buf is None:
-                buf = speech.pcm(p, track, a, b)
+                buf = pcm(p, track, a, b)
             if len(buf) < 16000:
                 continue
             items = engine.align(buf, text, a, total)
-            if not p.is_file() or speech.stamp(p) != (mtime, size, side):
+            if not p.is_file() or stamp(p) != (mtime, size, side):
                 raise InterruptedError('媒体已变化')
             if items and items[-1][-1] > b + 10:
                 items = []
@@ -238,5 +236,5 @@ def _fill(c, gate, audio_window, engine, guard):
             )
             c.commit()
             if not items:
-                warnings.append(f'{p.name} · {speech.clock(a)} 使用片段时间')
+                warnings.append(f'{p.name} · {clock(a)} 使用片段时间')
     return warnings

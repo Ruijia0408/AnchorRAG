@@ -2,8 +2,6 @@
 from dataclasses import dataclass
 import json
 
-import library3 as lib
-import page_reader
 
 
 @dataclass
@@ -34,6 +32,7 @@ def chunks(text, loc, visual=False):
 
 
 def _document(c, path, page, n, *, card=None, force_image=False):
+    import library3 as lib
     loc = dict(file=str(path.relative_to(lib.docs)), page=page, unit=n)
     info = lib.extract(path, page, index_db=c)
     native = info.get('text', '')
@@ -62,6 +61,8 @@ def _media(rows, name, n):
 
 
 def collect(plan):
+    import library3 as lib
+    import page_reader
     cache = {}
     with lib.db() as c:
         if plan['mode'] == 'lite':
@@ -83,6 +84,7 @@ def collect(plan):
 
 
 def picture(loc):
+    import library3 as lib
     path = (lib.docs / loc['file']).resolve()
     if not path.is_relative_to(lib.docs.resolve()):
         raise ValueError('资料范围变化')

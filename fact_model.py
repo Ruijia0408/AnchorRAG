@@ -83,18 +83,21 @@ class Judge:
         if isinstance(saved, list) and len(saved) == 4:
             status, i, start, end = saved
             if (status in LABELS and all(type(n) is int for n in saved[1:]) and
-                    ((status == 'insufficient' and i == 0) or
-                     (1 <= i <= len(texts) and 0 <= start < end <= len(texts[i-1])))):
+                    ((status == 'insufficient' and i == start == end == 0) or
+                     (status != 'insufficient' and 1 <= i <= len(texts)
+                      and 0 <= start < end <= len(texts[i-1]) and end-start <= 300))):
                 self.hits += 1
                 return status, i, texts[i-1][start:end] if i else ''
         try:
             self.calls += 1
             result = _infer(PROMPT + (IMAGE if image else '') + json.dumps(data, ensure_ascii=False), image)
             status, i, quote = result['status'], result['index'], result['quote'].strip()
-            if status not in LABELS or type(i) is not int or len(quote) > 300:
+            if status not in LABELS or type(i) is not int or not 0 <= i <= 4 or len(quote) > 300:
                 raise ValueError()
             if status == 'insufficient':
                 i, quote = 0, ''
+            elif i == 0:
+                raise ValueError()
             elif quote and not image:
                 # A verbatim quote uniquely identifies a passage even if the model
                 # counted sentences instead of numbered evidence blocks.

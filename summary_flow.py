@@ -5,43 +5,17 @@ import uuid
 
 import library3 as lib
 import adaptive_summary as adaptive
-import page_reader
+from lite_receipts import Receipts, audit_pages, record
 import summary_validation as validation
+from summary_store import _snapshot, _schema, load as _load, _references
 
 MODES = {'自动判断': 'auto', '轻量直读': 'lite', '深度全量': 'balanced', '严格全图': 'strict'}
-
-
-def _snapshot(target):
-    documents = lib.pick(target)
-    media = lib.course5.files(target)
-    return documents, media, [[str(p.relative_to(lib.docs)), lib.key(p)] for p in documents + media]
-
-
-def _schema(c):
-    c.execute('''create table if not exists summary_point(
-        id text,n integer,point text,primary key(id,n,point))''')
-    c.execute('''create table if not exists summary_topic(
-        id text,n integer,file text,title text,explicit integer,primary key(id,n))''')
-    c.execute('''create table if not exists summary_equation(
-        id text, n integer, family text, value text, primary key(id,n,family,value))''')
-    c.execute('create table if not exists summary_plan(id text primary key, data text)')
-    c.execute('''create table if not exists summary_read(
-        id text, n integer, pending integer, risk integer, badge integer, primary key(id,n))''')
-
-
-def _load(plan_id):
-    with lib.db() as c:
-        _schema(c)
-        row = c.execute('select data from summary_plan where id=?', (plan_id,)).fetchone()
-    if not row:
-        raise ValueError('未知计划，请先 summary_plan')
-    return json.loads(row[0])
 
 
 def summary_plan(target: str, goal: str, mode: str = '', start_page: int = 1, end_page: int = 0,
                  style: dict | None = None, force_recheck: bool = False) -> dict:
     """总结第一步。默认沿用同版已核事实，用户明确要求全部重新核验时传 force_recheck=true，新建严格任务。新增要求只回查相关单元。自动模式按目标、章节、图形和公式确定处理深度，routing 为预检，实际以 full_read 的 depth、required 为准。library 定位后传相对路径和目标。本次 mode（中文或 lite/balanced/strict/auto）、style 覆盖默认。章节先定位为单文档页码。返回 plan_id，非轻量已启动 job，勿再 full_start。"""
-    from study_studio import bound_style
+    from course_styles import bound_style
     prefs = bound_style(target, lib.load_style())
     for k, v in (style or {}).items():
         if k not in prefs or not isinstance(v, type(lib.DEFAULT_STYLE[k])):
@@ -115,105 +89,11 @@ def summary_plan(target: str, goal: str, mode: str = '', start_page: int = 1, en
 
 
 def bounds(plan_id, path, start, end, seq):
-    plan = _load(plan_id)
-    if plan['mode'] != 'lite' or (lib.docs / plan['target']).resolve() != path:
-        raise ValueError('计划与轻量读取目标不一致')
-    if {str(p.relative_to(lib.docs)): h for p, _, h, _ in seq} != dict(plan['snapshot']):
-        raise ValueError('资料已变更，请重新规划')
-    start, end = max(start, plan['start_page']), min(end, plan['end_page'])
-    if start > end:
-        raise ValueError('读取范围与计划无交集')
-    return start, end
-
-
-def record(c, plan_id, idx, entry):
-    title = entry.get('topic', '')
-    explicit = bool(adaptive.heading(entry['text']))
-    c.execute('delete from summary_point where id=? and n=?', (plan_id, idx))
-    c.executemany('insert or ignore into summary_point values(?,?,?)',
-                  [(plan_id, idx, point) for point in entry.get('checklist', [])])
-    c.execute('insert or replace into summary_topic values(?,?,?,?,?)',
-              (plan_id, idx, entry.get('file', ''), title, explicit))
-    # Keep the existing integer column backwards compatible with boolean receipts.
-    risk = 0
-    if entry.get('text_only_formula') and entry.get('formula_level') == 'R3':
-        risk = 3  # No image exists; disclose the unresolved expression.
-    elif entry.get('level') == 'R3':
-        risk = 1
-    elif entry.get('formula_level') == 'R2':
-        risk = 2
-    c.execute('delete from summary_equation where id=? and n=?', (plan_id, idx))
-    if entry.get('formula_level') in ('R0', 'R1') and not entry.get('pending_local'):
-        ids = lib.policy.equation_ids(entry['text'])
-        c.executemany('insert into summary_equation values(?,?,?,?)',
-                      [(plan_id, idx, k, v) for k in ids for v in ids[k]])
-    c.execute('insert or replace into summary_read values(?,?,?,?,?)',
-              (plan_id, idx, bool(entry.get('pending_local')), risk,
-               bool(entry.get('badges')) or 'star_icon' in entry.get('cues', [])))
-
-
-def _references(plan, body, units):
-    first, last = plan['start_page'], plan['end_page']
-    spans = []
-    if last and body.strip():
-        if len(plan['snapshot']) - plan['media_files'] == 1:
-            spans.append((plan['snapshot'][0][0], first, last, 0))
-        else:
-            offset = 0
-            paths = (page_reader.targets_for((lib.docs / plan['target']).resolve())
-                     if units is None else lib.pick(plan['target']))
-            for path in paths:
-                size = lib.length(path)
-                spans.append((str(path.relative_to(lib.docs)), 1, size, offset))
-                offset += size
-    return validation.references(body, spans, first, last, units)
+    return Receipts(lib.db, lib.docs).bounds(plan_id, path, start, end, seq)
 
 
 def _lite(plan_id, plan, context, body, cited, prose):
-    audit = validation.fact_audit(body if prose else '')
-
-    def compare(index, entry):
-        loc = dict(unit=index, file=entry.get('file', plan['snapshot'][0][0]), page=entry['page'])
-        if audit.accepts(loc):
-            audit.add(entry['text'], dict(loc, basis='page_text'))
-            if entry.get('visual_check', {}).get('state') == 'resolved':
-                audit.add(entry['visual_check']['note'], dict(loc, basis='visual_check'))
-
-    expected = {}
-    with lib.db() as c:
-        if body:
-            for family, value in c.execute('select family,value from summary_equation where id=?', (plan_id,)):
-                expected.setdefault(family, set()).add(value)
-        rows = {r['n']: r for r in c.execute('select * from summary_read where id=?', (plan_id,))}
-        points = c.execute('select n,point from summary_point where id=? order by n,point', (plan_id,)).fetchall()
-        topics = c.execute('select * from summary_topic where id=? order by n', (plan_id,)).fetchall()
-    missing = [i for i in range(plan['start_page'], plan['end_page'] + 1) if i not in rows]
-    selected = {i for i, r in rows.items() if r['risk'] in (1, 2) or r['pending']}
-    evidence = (cited or set(rows)) & rows.keys() if prose and not missing else set()
-    # Risk pages always need a fresh check. Bound extra reads for broad citations.
-    extra = sorted(evidence - selected)
-    selected = sorted(selected | set(extra[:16]))
-    entries = {}
-    if selected:
-        batch = page_reader.read(plan['target'], db=lib.db, bulk_cues=lib.bulk_cues, selected=selected)['pages']
-        entries = dict(zip(selected, batch, strict=True))
-    result = validation.review_pages(rows, entries, context, lib.policy)
-    supported = validation.supported(prose, (entries[i] for i in evidence & entries.keys()), lib.policy) if evidence else False
-    if not missing and not result['blocked']:
-        for i in evidence & entries.keys():
-            compare(i, entries[i])
-        for pos in range(16, len(extra), 16):
-            if supported and not audit.claims:
-                break
-            batch = page_reader.read(plan['target'], db=lib.db, bulk_cues=lib.bulk_cues, selected=extra[pos:pos+16])['pages']
-            for i, entry in zip(extra[pos:pos+16], batch, strict=True):
-                compare(i, entry)
-            supported = supported or validation.supported(prose, batch, lib.policy)
-    result.update(audit.result())
-    result.update(validation.section_check(topics, points, prose))
-    result.update(source_overlap=supported, formula_conflicts=lib.policy.changed_equations(expected, body),
-                  unread=page_reader.collapse_ranges(missing), blocked=bool(missing or result['blocked']))
-    return result
+    return audit_pages(plan_id, plan, context, body, cited, prose, db=lib.db, bulk_cues=lib.bulk_cues)
 
 
 def summary_check(plan_id: str, body: str = '', stars: list[str] | None = None,
@@ -253,6 +133,7 @@ def summary_check(plan_id: str, body: str = '', stars: list[str] | None = None,
         report['unresolved'] = audit['source_doubts']
     if fact_mode not in ('auto', 'rules', 'full'):
         raise ValueError('fact_mode 仅限 auto/rules/full')
+    report['checks']['fact_mode'] = fact_mode
     if (fact_mode == 'full' or (fact_mode == 'auto' and report.get('source_overlap') is False)) and (
             prose and not invalid and not report.get('fact_conflicts') and not report.get('formula_conflicts')
             and validation.format_matches(prefs['format'], output_format) and not lib.policy.check_typesetting(body)):
@@ -262,12 +143,19 @@ def summary_check(plan_id: str, body: str = '', stars: list[str] | None = None,
             if not any(atoms(body)):
                 return dict(report, blocked=True, reason='没有可核验的断言')
             batch = run_plan(plan_id, body, all_batches=True)
+            if 'coverage' in batch:
+                report['checks']['fact_coverage'] = batch['coverage']
+            if batch.get('warnings'):
+                report['checks']['fact_warnings'] = batch['warnings']
             if batch['blocked']:
+                report['checks']['facts'] = 'needs_review'
                 return dict(report, blocked=True, fact_review=batch, reason='请核对逐条证据、缺失条件和来源分歧')
             counts = batch['counts']
             if not counts.get('supported'):
                 return dict(report, blocked=True, reason='只有补充知识，未核实任何原文断言')
             report['checks']['semantic'] = counts
+            report['checks']['facts'] = ('supported_except_supplements' if counts.get('supplement')
+                                         else 'extracted_claims_supported')
             if plan['mode'] == 'lite' and counts.get('supported'):
                 report['source_overlap'] = True
     return validation.finish(report, plan, body, stars, output_format, omissions, invalid, prose, lib.policy)

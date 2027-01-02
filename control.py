@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import atexit
 import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
@@ -47,9 +46,6 @@ BASE = ROOT
 DOC = DOCS
 STATIC = BASE / 'console'
 
-TOKEN = secrets.token_urlsafe(32)
-BOOT = secrets.token_urlsafe(32)
-AUTH = threading.Lock()
 LOCK = threading.RLock()
 IMPORT_LOCK = threading.Lock()
 DL_LOCK = threading.Lock()
@@ -61,8 +57,6 @@ _upd_state: dict = {
     'url': f'https://github.com/{UPDATE_REPO}/releases', 'notes': '', 'checked_at': 0.0, 'error': '',
 }
 
-LAST = time.monotonic()
-START = LAST
 snapshots: dict = {}
 manual: dict = {'running': False, 'message': '', 'warnings': []}
 fetch_state: dict = {
@@ -77,24 +71,6 @@ dl_cancel = threading.Event()
 
 _RE_HEX64 = re.compile(r'^[a-f0-9]{64}$')
 _RE_BAD_SEG = re.compile(r'[<>:"\\|?*\x00-\x1f]')
-
-STATIC_FILES = {
-    'index.html', 'studio.js', 'app.js', 'layouts.js', 'theme-boot.js',
-    'style.css', 'v6.css', 'icons.js', 'logo.svg',
-    'inbox.svg', 'manual.svg', 'manifest.json',
-}
-MIME_TYPES = {
-    'html': 'text/html; charset=utf-8',
-    'js': 'application/javascript; charset=utf-8',
-    'css': 'text/css; charset=utf-8',
-    'svg': 'image/svg+xml',
-    'json': 'application/manifest+json; charset=utf-8',
-}
-CSP_HEADER = (
-    "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
-    "connect-src 'self'; img-src 'self' blob: data:; manifest-src 'self'; "
-    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-)
 
 MODEL_CATALOG = [
     {
@@ -174,6 +150,7 @@ def visual_stats() -> dict:
 _watch = None
 _watch_root = None
 _watch_started = 0.0
+_watch_generation = 0
 
 
 def _close_watch():
@@ -189,7 +166,7 @@ atexit.register(_close_watch)
 
 def _check_docs():
     """Called under LOCK. Re-arm before scanning so changes during a scan are retained."""
-    global _watch, _watch_root, _watch_started
+    global _watch, _watch_root, _watch_started, _watch_generation
     if sys.platform != 'win32':
         return False
     try:
@@ -211,6 +188,8 @@ def _check_docs():
             return True
         else:
             win32file.FindNextChangeNotification(_watch)
+            # A rapid file creation can share its parent directory's timestamp.
+            _watch_generation += 1
         snapshots.clear()
         return True
     except (OSError, pywintypes.error):
@@ -893,7 +872,7 @@ def stamp() -> list[str]:
             if not watching or 'folders' not in snapshots:
                 dirs = sorted((str(d.relative_to(DOC)), d.stat().st_mtime_ns)
                               for d in DOC.rglob('*') if d.is_dir() and not d.name.startswith('.'))
-                snapshots['folders'] = hashlib.md5(repr(dirs).encode()).hexdigest()[:12]
+                snapshots['folders'] = hashlib.md5(repr((_watch_generation, dirs)).encode()).hexdigest()[:12]
             sig.append(snapshots['folders'])
     return sig
 
@@ -1277,59 +1256,27 @@ def _handle_install_client(d: dict) -> dict:
     return {'ok': True, 'path': str(target)}
 
 
-def dispatch(action: str, d: dict):
-    if action == 'materialNote':
-        import documents
-        import material_notes
-        if 'body' not in d:
-            with LOCK, catalog.connection() as c:
-                path = documents.selected([d['path']])[0]
-                return material_notes.lookup(c, [catalog.rel(path)])
-        with LOCK, documents.exclusive(), catalog.connection() as c:
-            documents.recover_moves(c)
-            path = documents.selected([d['path']])[0]
-            return material_notes.save(c, path, d['body'], d.get('previous',''))
-    if action in ('chooseImport', 'pasteImport'):
-        import documents
-        import file_import
-        paste = action == 'pasteImport'
-        if paste:
-            paths, move = file_import.clipboard()
-        else:
-            paths, move = file_import.choose(d.get('folder') is True), True
-        if not paths:
-            return {'empty': True}
-        with IMPORT_LOCK, documents.exclusive():
-            try:
-                result = file_import.import_paths(paths, d['target'], move, paste=paste)
-                return {**result, 'move': move}
-            finally:
-                snapshots.clear()
-    if action == 'documents':
-        import documents
-        if d.get('op') == 'open':
-            return documents.manage(d, _send_to_recycle_bin)
-        with LOCK, IMPORT_LOCK, documents.exclusive():
-            try:
-                return documents.manage(d, _send_to_recycle_bin)
-            finally:
-                snapshots.clear()
-    if action in ('diagnose', 'exportDiagnostics', 'backups', 'backupMode', 'backupNow', 'restoreCopy'):
-        return maintenance_action(action, d)
-    if action == 'resetSettings':
-        return _handle_settings(bg.DEFAULT)
-    if action == 'feedback':
-        webbrowser.open(f'https://github.com/{UPDATE_REPO}/issues/new/choose')
-        return {'ok': True}
-    if action in ('correct', 'create', 'undo', 'assign'):
-        import documents
-        with LOCK, documents.exclusive():
-            r = catalog.action(action, d)
-            inventory(True)
-            return r
-    if action == 'home':
-        return overview()
-    if action == 'pulse':
+def _register_actions():
+    from desktop_actions import Actions, register_documents
+
+    routes = Actions()
+    register_documents(routes, lock=LOCK, import_lock=IMPORT_LOCK, invalidate=snapshots.clear,
+                       recycle=_send_to_recycle_bin, inventory=inventory, mkdir=_handle_mkdir,
+                       catalog=catalog, source_path=source_path)
+
+    _register_status(routes)
+    _register_preferences(routes)
+    _register_models(routes)
+    _register_maintenance(routes)
+    _register_local(routes)
+    return routes
+
+
+def _register_status(routes):
+    # Status and previews
+    routes.add('home', lambda d: overview())
+
+    def pulse(d):
         if d.get('brief'):
             return {'manual': manual.copy(), 'monitor': monitor(brief=True)}
         return {
@@ -1338,115 +1285,152 @@ def dispatch(action: str, d: dict):
             'chunks': count('knowledge.sqlite', 'origin') + count('knowledge.sqlite', 'branch'),
             'manual': manual.copy(), 'download': dl_snapshot(), 'files': len(inventory()),
         }
-    if action == 'videoFrame':
-        return _handle_video_frame(d)
-    if action == 'transcript':
-        return catalog.speech.read_media(path=d['path'], pack_repeats=False, word_times=bool(d.get('raw')), raw=bool(d.get('raw')), cursor=int(d.get('cursor', 0)), limit=60)
-    if action == 'openShelf':
+
+    routes.add('pulse', pulse)
+    routes.add('machine', lambda d: machine())
+    routes.add('quality', lambda d: _quality_report())
+    routes.add('image', preview)
+    routes.add('readingPage', lambda d: {'page': reading_page(d)})
+    routes.add('info', info)
+    routes.add('videoFrame', _handle_video_frame)
+
+    def transcript(d):
+        import speech
+        return speech.read_media(path=d['path'], pack_repeats=False, word_times=bool(d.get('raw')), raw=bool(d.get('raw')), cursor=int(d.get('cursor', 0)), limit=60)
+
+    routes.add('transcript', transcript)
+
+
+def _register_preferences(routes):
+    # Preferences and jobs
+    routes.add('resetSettings', lambda d: _handle_settings(bg.DEFAULT))
+    routes.add('settings', _handle_settings)
+    routes.add('theme', _handle_theme)
+
+    def handle_monitor(d):
+        if d['pause']:
+            bg.FLAG.touch()
+        else:
+            bg.start()
+        return monitor()
+
+    routes.add('monitor', handle_monitor)
+    routes.add('index', _handle_index)
+
+    def studio(d):
+        import study_studio
+        if d.get('op') in ('save','delete','course','recent'):
+            with LOCK:
+                return study_studio.dispatch(d)
+        return study_studio.dispatch(d)
+
+    routes.add('studio', studio)
+
+    def save_style(d):
+        import library3
+
+        with LOCK:
+            return library3.save_style(d)
+
+    routes.add('saveStyle', save_style)
+
+    def handle_purge_removed(d):
+        with LOCK:
+            return purge_removed()
+
+    routes.add('purgeRemoved', handle_purge_removed)
+
+
+def _register_models(routes):
+    # Model setup
+    routes.add('model', _handle_model)
+
+    def setup_probe(d):
+        import setup_probe
+        return {'message': setup_probe.check(MODELS)}
+
+    routes.add('setupProbe', setup_probe)
+    routes.add('modelCatalog', lambda d: model_catalog())
+    routes.add('startDownload', lambda d: start_download(d.get('ids'), d.get('mirror', True)))
+    routes.add('cancelDownload', lambda d: cancel_download())
+
+    def dismiss_setup(d):
+        atomic_write(BACKGROUND / 'setup-dismissed.txt', b'1')
+        return {'ok': True}
+
+    routes.add('dismissSetup', dismiss_setup)
+
+
+def _register_maintenance(routes):
+    # Import, maintenance and updates
+
+    def probe_url(d):
+        import media_fetch
+
+        return media_fetch.probe_url(d.get('url', ''))
+
+    routes.add('probeUrl', probe_url)
+    routes.add('fetchStatus', lambda d: dict(fetch_state))
+    routes.add('fetchUrl', start_fetch)
+    routes.group(('diagnose', 'exportDiagnostics', 'backups', 'backupMode', 'backupNow', 'restoreCopy'), maintenance_action)
+    routes.add('checkUpdate', lambda d: schedule_update('check'))
+    routes.add('installUpdate', lambda d: schedule_update('install'))
+    routes.add('updateMode', lambda d: change_update_mode(d.get('mode')))
+
+    def open_release(d):
+        url = str(d.get('url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
+        if url not in (updater.RELEASES, update_snapshot()['url']):
+            raise ValueError('无效的更新链接')
+        webbrowser.open(url)
+        return {'ok': True}
+
+    routes.add('openRelease', open_release)
+
+
+def _register_local(routes):
+    # Local applications and folders
+
+    def open_shelf(d):
         p = catalog.safe(DOC / catalog.INBOX) if d['shelf'] == catalog.INBOX else catalog.shelf(d['shelf'])
         os.startfile(str(p))
         return {}
-    if action == 'memoryWindow':
+
+    routes.add('openShelf', open_shelf)
+
+    def memory_window(d):
         lnk = BASE / '记忆与经验.lnk'
         if lnk.is_file():
             os.startfile(str(lnk))
         else:
             subprocess.Popen([bg._py(windowless=True), str(BASE / 'record_viewer.py')], cwd=BASE, creationflags=subprocess.CREATE_NO_WINDOW)
         return {}
-    if action == 'model':
-        return _handle_model(d)
-    if action == 'setupProbe':
-        import setup_probe
-        return {'message': setup_probe.check(MODELS)}
-    if action == 'modelCatalog':
-        return model_catalog()
-    if action == 'startDownload':
-        return start_download(d.get('ids'), d.get('mirror', True))
-    if action == 'cancelDownload':
-        return cancel_download()
-    if action == 'dismissSetup':
-        atomic_write(BACKGROUND / 'setup-dismissed.txt', b'1')
-        return {'ok': True}
-    if action == 'theme':
-        return _handle_theme(d)
-    if action == 'machine':
-        return machine()
-    if action == 'quality':
-        return _quality_report()
-    if action == 'verify':
-        import structure
 
-        if not isinstance(d['body'], str) or not d['body'].strip():
-            raise ValueError('请填写核对后的正文')
-        with LOCK:
-            return structure.review(source_path(d['id']), d['h'], int(d['page']), d['body'], int(d['version']))
-    if action == 'image':
-        return preview(d)
-    if action == 'readingPage':
-        return {'page': reading_page(d)}
-    if action == 'info':
-        return info(d)
-    if action == 'monitor':
-        if d['pause']:
-            bg.FLAG.touch()
-        else:
-            bg.start()
-        return monitor()
-    if action == 'settings':
-        return _handle_settings(d)
-    if action == 'index':
-        return _handle_index(d)
-    if action == 'folder':
+    routes.add('memoryWindow', memory_window)
+
+    def folder(d):
         destination = {'documents': DOC, 'reports': REPORTS, 'base': DATA,
                        'backups': BACKGROUND / 'backups'}[d['folder']]
         destination.mkdir(parents=True, exist_ok=True)
         os.startfile(str(destination))
         return {}
-    if action == 'studio':
-        import study_studio
-        if d.get('op') in ('save','delete','course','recent'):
-            with LOCK:
-                return study_studio.dispatch(d)
-        return study_studio.dispatch(d)
-    if action == 'saveStyle':
-        import library3
 
-        with LOCK:
-            return library3.save_style(d)
-    if action == 'purgeRemoved':
-        with LOCK:
-            return purge_removed()
-    if action == 'probeUrl':
-        import media_fetch
+    routes.add('folder', folder)
 
-        return media_fetch.probe_url(d.get('url', ''))
-    if action == 'fetchStatus':
-        return dict(fetch_state)
-    if action == 'fetchUrl':
-        return start_fetch(d)
-    if action == 'checkUpdate':
-        return schedule_update('check')
-    if action == 'installUpdate':
-        return schedule_update('install')
-    if action == 'updateMode':
-        return change_update_mode(d.get('mode'))
-    if action == 'openRelease':
-        url = str(d.get('url') or f'https://github.com/{UPDATE_REPO}/releases').strip()
-        if url not in (updater.RELEASES, update_snapshot()['url']):
-            raise ValueError('无效的更新链接')
-        webbrowser.open(url)
+    def feedback(d):
+        webbrowser.open(f'https://github.com/{UPDATE_REPO}/issues/new/choose')
         return {'ok': True}
-    if action == 'mkdir':
-        import documents
-        with LOCK, documents.exclusive():
-            return _handle_mkdir(d)
-    if action == 'mcpConfig':
-        return _handle_mcp_config()
-    if action == 'installDsh':
-        return _handle_install_dsh(d)
-    if action == 'installClient':
-        return _handle_install_client(d)
-    raise ValueError('操作不存在')
+
+    routes.add('feedback', feedback)
+    routes.add('mcpConfig', lambda d: _handle_mcp_config())
+    routes.add('installDsh', _handle_install_dsh)
+    routes.add('installClient', _handle_install_client)
+
+
+ACTIONS = _register_actions()
+
+
+def dispatch(action: str, d: dict):
+    return ACTIONS.dispatch(action, d)
 
 
 def ingest(handler, name: str, size: int) -> dict:
@@ -1459,7 +1443,7 @@ def ingest(handler, name: str, size: int) -> dict:
     catalog.safe(p)
     if len(parts) < 2 or parts[0] not in catalog.shelves() + [catalog.INBOX]:
         raise ValueError('请指定知识库或投递箱')
-    if p.name.startswith('~$') or p.suffix.lower() not in source.allowed | catalog.MEDIA | catalog.speech.SIDE or not p.resolve().is_relative_to(DOC.resolve()):
+    if p.name.startswith('~$') or p.suffix.lower() not in source.allowed | catalog.MEDIA | catalog.SIDE or not p.resolve().is_relative_to(DOC.resolve()):
         raise ValueError('仅支持资料文件')
 
     is_media = p.suffix.lower() in catalog.MEDIA
@@ -1503,70 +1487,6 @@ def ingest(handler, name: str, size: int) -> dict:
     return {'imported': p.name}
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def send(self, data, fmt: str = 'application/json; charset=utf-8', code: int = 200) -> None:
-        if not isinstance(data, bytes):
-            data = json.dumps(data, ensure_ascii=False).encode('utf-8')
-        self.send_response(code)
-        self.send_header('Content-Type', fmt)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
-        self.send_header('Content-Security-Policy', CSP_HEADER)
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self) -> None:
-        name = 'index.html' if self.path == '/' else self.path[1:]
-        if self.headers.get('Host') != self.server.host or name not in STATIC_FILES:
-            self.send({}, code=404)
-            return
-        self.send((STATIC / name).read_bytes(), MIME_TYPES[name.rsplit('.', 1)[-1]])
-
-    def do_POST(self) -> None:
-        global LAST, BOOT
-        if self.headers.get('Host') != self.server.host or self.headers.get('Origin') != f'http://{self.server.host}':
-            self.send({'error': '非本机会话'}, code=403)
-            return
-        key = self.headers.get('X-Session', '')
-        if self.path == '/session':
-            with AUTH:
-                if BOOT and key.isascii() and secrets.compare_digest(key, BOOT):
-                    BOOT = None
-                    self.send({'key': TOKEN})
-                    return
-        if not key.isascii() or not secrets.compare_digest(key, TOKEN):
-            self.send({'error': '本地会话无效，请重新启动控制台'}, code=403)
-            return
-        LAST = time.monotonic()
-        try:
-            length = int(self.headers.get('Content-Length', 0))
-            if update_snapshot()['stage'] == 'installing' and self.path != '/pulse':
-                raise ValueError('正在安装新版，请稍后重试')
-            if self.path == '/import':
-                result = ingest(self, self.headers['X-File'], length)
-            else:
-                if not 0 <= length <= (8 * 1024 * 1024 if self.path == '/documents' else 150000):
-                    raise ValueError('请求过大')
-                data = json.loads(self.rfile.read(length))
-                if not isinstance(data, dict):
-                    raise ValueError('请求无效')
-                result = dispatch(self.path[1:], data)
-            if isinstance(result, bytes):
-                self.send(result, 'image/png' if self.path == '/videoFrame' else 'image/jpeg')
-            else:
-                self.send(result)
-        except (ConnectionError, BrokenPipeError):
-            pass
-        except Exception as exc:
-            self.send({'error': str(exc)[:280]}, code=400)
-
-
 def _tint_window(dark: bool = False, wait: float = 0) -> bool:
     """Apply Windows 11 DWM caption & text colors to match LocalRAG light/dark canvas seamlessly."""
     try:
@@ -1605,9 +1525,9 @@ def _tint_window(dark: bool = False, wait: float = 0) -> bool:
 
 
 def main() -> None:
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    server.host = f'127.0.0.1:{server.server_port}'
-    url = f'http://{server.host}/#{BOOT}'
+    from desktop_http import ConsoleServer
+    server = ConsoleServer(assets=STATIC, dispatch=dispatch, ingest=ingest, update_snapshot=update_snapshot)
+    url = f'http://{server.host}/#{server.boot}'
     if '--test' in sys.argv:
         print(url, flush=True)
     else:
@@ -1624,7 +1544,7 @@ def main() -> None:
             webbrowser.open(url)
     server.timeout = 1
     next_backup = next_check = 0
-    while time.monotonic() - LAST < 300 or _busy() or UPDATE_JOB.locked():
+    while time.monotonic() - server.last < 300 or _busy() or UPDATE_JOB.locked():
         if '--test' not in sys.argv and time.monotonic() >= next_check:
             schedule_update()
             next_check = time.monotonic() + 30

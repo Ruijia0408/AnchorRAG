@@ -59,13 +59,19 @@ def _matches(path, name):
     return not name or _path(path) == _path(name) or _path(path).endswith('/' + _path(name))
 
 
-def references(body, spans, first, last, units=None):
+def references(body, spans, first, last, units=None, unit_matches=None):
     """Spans contain (relative path, first page, last page, global offset)."""
     cited, invalid = set(), []
     for name, unit, a, b, label in _named_ranges(body):
         if unit:
             lo, hi = (1, units) if units is not None else (first, last)
             valid = lo <= a <= b <= hi
+            if valid and name:
+                if units is None:
+                    valid = any(_matches(path, name) and low + shift <= a <= b <= high + shift
+                                for path, low, high, shift in spans)
+                else:
+                    valid = bool(unit_matches and unit_matches(name, a, b))
             offset = 0
         else:
             candidates = [(path, offset) for path, lo, hi, offset in spans
@@ -88,15 +94,36 @@ def prose_only(body):
 _FACT_REF = re.compile(_RE_CITED_PAGE.pattern + r'(?:[页段])?')
 
 
-def fact_audit(body):
-    def lines():
-        for i, line in enumerate(body.splitlines(), 1):
-            refs = tuple(_named_ranges(line))
-            masked = _FILE.sub(' ', line)
-            # Chinese 第1页 references leave a trailing 页 in the generic parser.
-            clean = _FACT_REF.sub(' ', masked)
+def fact_lines(body):
+    """Keep shared trailing citations, but bind separately cited sentences locally."""
+    for i, line in enumerate(body.splitlines(), 1):
+        refs = tuple(_named_ranges(line))
+        clean = _FACT_REF.sub(' ', _FILE.sub(' ', line))
+        if len(refs) < 2:
             yield i, clean, refs
-    return fact_check.Audit(lines())
+            continue
+        # Mask punctuation inside references without changing character offsets.
+        masked = _FILE.sub(lambda m: ' ' * len(m[0]), line)
+        masked = _FACT_REF.sub(lambda m: ' ' * len(m[0]), masked)
+        parts = []
+        start = 0
+        for end in [m.end() for m in re.finditer(r'[。！？；;!?]|\.(?=\s|$)', masked)] + [len(line)]:
+            text = masked[start:end]
+            local = tuple(_named_ranges(line[start:end]))
+            if _norm_text(text):
+                parts.append((text, local))
+            elif local and parts:
+                parts[-1] = (parts[-1][0], parts[-1][1] + local)
+            start = end
+        if sum(bool(local) for _, local in parts) < 2:
+            yield i, clean, refs
+        else:
+            for text, local in parts:
+                yield i, text, local
+
+
+def fact_audit(body):
+    return fact_check.Audit(fact_lines(body))
 
 
 def _terms(text):

@@ -131,7 +131,7 @@ def transfer(src, dest, move, *, connection=None):
     import source
     from dbcore import DOCS
     suffix = src.suffix.lower()
-    if src.name.startswith('~$') or suffix not in source.allowed | catalog.MEDIA | catalog.speech.SIDE:
+    if src.name.startswith('~$') or suffix not in source.allowed | catalog.MEDIA | catalog.SIDE:
         raise ValueError('不支持的文件类型')
     if dest.exists():
         raise ValueError('同名文件已存在')
@@ -207,7 +207,7 @@ def import_paths(paths, target, move, *, paste=False):
                     raise ValueError('不能把目录导入自身或其子目录')
                 if dst.exists():
                     raise ValueError('同名目录已存在，未合并')
-                children = sorted(src.iterdir(), key=lambda p: p.suffix.lower() not in catalog.speech.SIDE)
+                children = sorted(src.iterdir(), key=lambda p: p.suffix.lower() not in catalog.SIDE)
                 dst.mkdir()
                 for child in children:
                     visit(child, dst / child.name)

@@ -26,10 +26,10 @@ jobs:
       - name: Check frontend JavaScript syntax
         shell: pwsh
         run: |
-          node --check console/app.js
-          node --check console/layouts.js
-          node --check console/theme-boot.js
-          node --check console/icons.js
+          Get-ChildItem -LiteralPath console -Filter '*.js' -File -Recurse | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE) { throw "JavaScript syntax check failed for $_" }
+          }
 
       - name: Install core runtime dependencies
         run: python -m pip install -r requirements.txt

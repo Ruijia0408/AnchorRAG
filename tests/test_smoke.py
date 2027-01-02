@@ -14,7 +14,9 @@ if str(ROOT) not in sys.path:
 
 class TestRepositoryIntegrity(unittest.TestCase):
     def test_all_python_files_compile(self):
-        py_files = sorted(ROOT.glob('*.py')) + sorted((ROOT / 'scripts').glob('*.py'))
+        py_files = sorted(ROOT.glob('*.py'))
+        for folder in ('scripts', 'installer', 'tests', 'benchmarks'):
+            py_files.extend(sorted((ROOT / folder).rglob('*.py')))
         self.assertGreaterEqual(len(py_files), 25)
         for path in py_files:
             py_compile.compile(str(path), doraise=True)

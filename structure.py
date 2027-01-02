@@ -353,7 +353,7 @@ def prune(conn) -> None:
 
 
 def review(path: Path, h: str, page: int, body: str, version: int) -> dict | None:
-    import rag
+    import retrieval_runtime
 
     with open_db(DB, timeout=20.0) as conn:
         r = conn.execute(
@@ -362,7 +362,7 @@ def review(path: Path, h: str, page: int, body: str, version: int) -> dict | Non
         ).fetchone()
         if not r:
             raise ValueError('请先更新索引')
-        store(conn, path, h, page, r[0], body, rag.vector, lambda: None, '管理中心对照原图确认', version)
+        store(conn, path, h, page, r[0], body, retrieval_runtime.vector, lambda: None, '管理中心对照原图确认', version)
         return details(conn, r[0])
 
 
@@ -433,7 +433,7 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
     """Rank semantic paths separately so model text never passes as native text."""
     import numpy as np
     import phrase_rank
-    import rag
+    import retrieval_runtime
     import rounds
 
     conn.create_function('in_scope', 1, allowed)
@@ -442,7 +442,7 @@ def search(conn, q: str, limit: int, embedding, terms_fn, rerank, allowed=lambda
         'select 1 from branch b join source_page sp on b.uid=sp.uid '
         'where b.id=vec.id and in_scope(sp.path))'
     )
-    rows, matrix, bm25 = rag._cached_corpus(conn, 'branch', scope_key, sql)
+    rows, matrix, bm25 = retrieval_runtime.cached_corpus(conn, 'branch', scope_key, sql)
     if not rows:
         return []
     dense = matrix @ embedding()

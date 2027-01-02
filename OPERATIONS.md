@@ -1,4 +1,4 @@
-# AnchorRAG 1.2.0 运行维护
+# AnchorRAG 1.2.1 运行维护
 
 在程序目录用 PowerShell 执行命令。下文默认源码安装；安装版和便携版将 `.venv\Scripts\python.exe` 换为 `runtime\python.exe`，旧版可能是 `runtime\Scripts\python.exe`。执行 `runtime\python.exe -X utf8 scripts\check_env.py` 检查依赖和模型哈希。数据路径与旧库迁移见 [README](README.md)。备份命令的源路径应指向实际资料根目录。
 
@@ -153,7 +153,10 @@ Git 只接收 .gitignore 逐项列出的公开文件。新增源码时需审核�
 
 ## 逐条事实核验
 
-在现有 summary_plan 范围内，用 verify_facts(plan_id, body, start=1, amount=6) 核对总结、答复或知识卡草稿。单批最多 20 条，保持正文不变，沿 next_start 继续。每行标页码或单元，不同文件使用 [目录/文件名.pdf] p.2。课外解释单独以“补充知识：”起行，不计作原文支持。工具只读资料，不记录已读页，不替代核图和复核任务。
+在现有 summary_plan 范围内，用 verify_facts(plan_id, body, start=1, amount=6) 核对总结、答复或知识卡草稿。单批最多 20 条，保持正文不变，沿 next_start 继续。每句标页码或单元，不同文件使用 [目录/文件名.pdf] p.2。同一行只有一个引用时各句共用。每条课外断言分别以“补充知识：”标明，下一条断言恢复正常核查。工具只读资料，不记录已读页，不替代核图和复核任务。
+
+- coverage.total 是全文提取出的断言数。start 到 end 是本次处理范围，processed 等于 supported、supplements 和 needs_review 之和，pending 是 end 之后的条数。标题和表头根据内容筛选，复杂表格、短语和公式可能无法独立提取，统计不能衡量原稿全部知识的覆盖率。
+- summary_check 执行逐条核查后，在 checks.fact_coverage 返回上述统计。checks.facts 为 extracted_claims_supported 表示提取出的断言均有依据，supported_except_supplements 表示另有未核查的课外补充，needs_review 表示仍需复核。仅规则检查通过时仍为 unverified。complete 只表示流程验收是否通过。
 
 - 默认 auto 优先匹配原文、数值、规则。候选由 BM25 及可用的本地 BGE 向量和重排模型挑选。已有索引缺失时使用计划内的本地提取结果。向量只用于排序。mode=rules 关闭模型推理。
 - supported 表示候选证据支持。contradicted、missing_condition、insufficient、disputed、unverified 需要查原件。supplement 是作者主动标出的补充。检查 items 中的来源、时间点、方法和引文。跨文件额外对照至多两份资料，不能证明所有文件一致。模型看图的 quote 是视觉转录，仍需核对。无音轨转录时不推断语音内容。
@@ -173,3 +176,101 @@ Git 只接收 .gitignore 逐项列出的公开文件。新增源码时需审核�
 - 自动判断进入全量流程后、深度全量和严格全图均在 full_prepare 核对文件路径、版本、页码、页面标识和历史核验状态。严格页只接受有效的严格复核记录。独立卡可跨范围复用，其他卡仅在完整有序范围相同且已核图或严格复核时复用。带疑点的卡重新处理。轻量直读保留原文遍历。
 - 以 full_status 的 reused 和各阶段 pending 为准。读取 outline、cards 核对新目标，未覆盖的要求用 revisit 定向回查，按本次要求重新组织并验收。来源卡修改或重开时，stale_reuse 列出需要回查的单元。覆盖检查中的 reuse_origins 记录文档卡来源。
 - 勾选「本次强制重新核验」生成 force_recheck=true 的指令，每次启动都会新建严格任务。需要续做时使用返回的 job，避免重复创建。复制后选项复位，不写入课程或全局偏好。
+
+## 资料一致性与表归属
+
+新增文档格式时，在 document_paths 登记扩展名，在 pages3.reader 选择读取器。读取器提供计页、打开、读取和可选原图能力。文本页以分段结果为准，保留原有 3500 字符上限和断句规则。PDF 可以借用索引过程打开的句柄，调用者负责关闭。修改 PageContent 的标识算法会影响已有证据与卡片复用，需单独验证兼容性。
+
+### 写入顺序和恢复
+
+- 桌面操作按需先取主锁和导入锁，再取 Background/sync.lock 的第一个字节。索引与文档修改通过 dbcore.index_lock 共用这一约定。普通请求遇忙即返回，前台视觉索引沿用有界等待。文件句柄退出时释放锁。
+- 允许先打开数据库连接。涉及资料变更时先取得文件锁，再恢复 pending_move 和开始写事务。保留每份文件的独立提交，部分范围扫描不能推断全局删除。移动中断后核对文件身份，无法确定时保留原件并报告冲突。
+- corpus_generation 由 index_state 安装。vec、origin、branch、source_page 的增删改触发器在同一事务内更新代次。读取同一快照时在同一连接与读事务中取代次和行。文件指纹会话按缓存目录隔离，缓存不可用或身份不可信时核对文件内容。
+- 表和索引均按需使用 IF NOT EXISTS。structure.schema 创建正文和证据表时安装代次与触发器，旧索引缺少代次时可在下一次检索补齐。library3.db 通过 course_store 初始化任务表，限定范围查询知识卡时创建 ix_search_card_path。course_store.plan_schema 按需创建计划快照表。已有库无列变更，无需重建或清空缓存。
+
+### SQLite 清单
+
+默认位于 knowledge.sqlite。fingerprint 属于 fingerprints-v1.sqlite，decisions 属于 fact-decisions.sqlite，这两项为缓存。records 分别位于 Memory 和 Experience 下的 records.sqlite。表格列出直接执行 SQL 的模块，写入方可同时读取，调用封装函数的上层模块不重复列出。索引列仅列显式命名索引。旧库中仅在清理时检测的 video_history 不由当前版本创建。
+
+| 表 | 建表模块 | 写入模块 | 仅读取模块 | 索引 |
+|---|---|---|---|---|
+| av_match | video_align | video_align | — | — |
+| branch | structure | control, rag, structure | idle_index, phrase_rank | branch_id |
+| chapter | course_store | course_cards, course_report | course5 | — |
+| corpus_generation | index_state | index_state | — | — |
+| course_clip | course5 | course5 | course_report | — |
+| course_final | course5 | course5 | control, course_store | — |
+| course_final_history | course5 | course5 | — | — |
+| course_relations | course5 | course5 | — | — |
+| decisions | fact_model | fact_model | — | — |
+| evidence | structure | control, rag, structure | study_review | — |
+| filing | catalog | catalog, documents | rounds | — |
+| fingerprint | file_identity | file_identity | — | — |
+| fresh_job | course_store | course_prepare | — | — |
+| history | course_store | course_cards | — | — |
+| ink | catalog | control, rounds | structure | — |
+| intake | catalog | catalog | — | intake_dst |
+| job | course_store | course_prepare, documents | control, course_store, library3, material_notes, study_studio | — |
+| lite_visual | visual_cache | visual_cache | — | — |
+| material_note | material_notes | material_notes | — | — |
+| media_info | catalog | catalog, documents, media_v1 | audio_local, control, course5, media_store, rag, speech, video3, video_align | media_hash |
+| media_slot | catalog | catalog, documents, media_v1, speech | audio_local, course5, rag, video3, video_align | — |
+| meter | course_store | course_read | course_store | — |
+| node | structure | control, rag, structure | — | — |
+| origin | structure | catalog, documents, rag | anchor_qa, control, idle_index, phrase_rank, retrieval_evidence, retrieval_service, structure | origin_id |
+| outline | structure | control, rag, structure | catalog, idle_index, lite_risk, rounds | — |
+| pending_move | documents | documents | — | — |
+| practice_history | study_review | study_review | — | ix_practice |
+| records | personal_store | personal | control, personal_store | — |
+| reuse_origin | course_store | course_store | course_report | — |
+| second_pass | catalog | control, rounds | catalog, lite_risk, structure | — |
+| source_page | structure | catalog, documents, rag, structure | control, idle_index, index_state, page_reader, pages3, phrase_rank, policy, rounds, study_studio | source_uid |
+| speech_job | media_store | control, speech | audio_local, course5, media_store | — |
+| speech_link | media_store | catalog, control, documents, speech | audio_local, course5, media_store, video_align | speech_job_idx |
+| speech_part | media_store | control, speech | audio_local, course5, media_store, video3, video_align | — |
+| stamp | structure | catalog, documents, rag | control, idle_index, index_state, retrieval_service | stamp_digest |
+| study_section | catalog | catalog, documents, rounds | — | — |
+| summary_depth | course_store | course_prepare | control, course_cards, course_read, course_store | — |
+| summary_equation | course_store | lite_receipts | — | — |
+| summary_plan | course_store | summary_flow | course_report, course_store | — |
+| summary_point | course_store | lite_receipts | — | — |
+| summary_read | course_store | lite_receipts | — | — |
+| summary_topic | course_store | lite_receipts | — | — |
+| unit | course_store | course5, course_cards, course_prepare, course_read, course_store, documents | catalog, control, course_report, fact_sources, material_notes, rag, retrieval_evidence, structure, study_review, study_studio, summary_store | ix_page, ix_review_source, ix_search_card_path |
+| vad_span | media_store | control, speech | — | — |
+| vec | structure | rag, structure | anchor_qa, control, idle_index, retrieval_service | — |
+| video_event | media_store | control, video3 | course5, media_store, rag, video_align | video_cache |
+| video_fact | media_store | control, video3 | course5, media_store, video_align | — |
+| video_job | media_store | control, video3 | media_store | — |
+| video_pick | media_store | control, video3 | course5, media_store, video_align | — |
+| volume | usage3 | usage3 | — | — |
+| word_time | media_store | audio_local, control | media_transcript | — |
+
+## 课程任务状态与恢复
+
+状态由 job、unit、reuse_origin、chapter 与计划快照共同决定。客户端重连时用 full_status 读取服务端进度。不要从已导出的文件名推断完成。
+
+| 操作 | 前置条件和状态变化 | 事务、失败和重试 |
+|---|---|---|
+| summary_plan、full_start | 核对范围和资料版本。轻量计划只记录读取范围，深度计划关联 job | 相同输入可恢复，force_recheck 新建严格任务。资料变化后重新规划 |
+| full_prepare | 处理没有 uid 的单元，确定重复映射、读取方式与复核要求 | 按页保存进度，blocked 时按提示等待，再从 pending 继续。不能用部分准备结果宣告完成 |
+| full_read、page_image | 分析和复核分别记录 seen、picture 为 1 和 2。需要原图时必须核对当轮完整页 | 同阶段可重读。局部图不代替整页，媒体使用时间轴。按 next 游标继续 |
+| full_save、save_batch | 要求对应轮次已读，复核须有草稿。写入后清除两种读取标记，覆盖的章节失效 | 单卡使用立即写事务，批处理逐卡提交。失败查 retry，已成功卡无需重交。重复提交先核对状态 |
+| revisit | 重开指定范围，解除复用并保留草稿，清除相关章节与核对标记 | 同一事务检查整个范围，出错回滚。来源卡重开或修订后检查 stale_reuse |
+| chapter_save、full_report | 章节区间不能重叠。空综述可导出进度，最终报告检查原件、复用、缺页和章节覆盖 | 同一起点可重写。blocked 时补齐后重试。报告文件逐个原子替换，文件与数据库不构成联合事务 |
+| read_pages、summary_check | 轻量回执按计划与页写入，plan_only 不计入。深度验收读取任务状态与报告 | 重读覆盖同页回执。资料、引用、公式、来源或覆盖检查不通过时按返回问题处理 |
+
+## 媒体处理与本地推理
+
+- 排查顺序为媒体轨道和解码（media_decode）、毫秒区间与续跑（media_timeline）、转写（speech、asr_backend）、对齐（audio_local、align_dml）、选帧（frame_selection）和证据合并（media_transcript、video_evidence）。media_store 管理媒体表及摘要，读取目录无需加载推理后端。字幕旁文件从 media_v1.sidecars 获取。
+- 片段默认 24 秒，重叠 900 毫秒。旧任务按已完成区间识别 22 秒网格。区间不匹配时保留原记录并中止。视觉主体提示不能作为原文引用。
+- 新语音后端实现 start(worker) 和 decode(proc, raw, first, device)，在 asr_backend 中注册并接入设备选择。测试可向 Worker 注入 backends 映射。Worker 管理进程复用、试转校验、CPU 回退及 GPU 占用。推理子进程单次转写限时 240 秒，DirectML 对齐限时 90 秒。inference_runtime 负责计时、关闭管道及回收进程。
+- 视觉服务由 localvision.Batch 管理，vision_backend 负责设备选择与请求格式。GPU 启动失败可改用 CPU。取消时清理服务及会话凭据。排查时使用启动或推理阶段、异常类型和状态码，默认丢弃视觉服务进程原始输出，避免原文和凭据进入日志。
+
+## 开发与发布演练
+
+1. 保持根目录模块、scripts 脚本和 console 静态文件布局。1.2.0 更新器无法安装普通 Python 子包。新增程序模块时同步维护 release_files.MODULES，页面资源登记在 CONSOLE_ASSETS 或 CONSOLE_SCRIPTS，网络可访问的资源另查 desktop_http.STATIC_FILES。安装预设由 INSTALL_ONLY 管理，内置更新不会替换预设。
+2. 在隔离的干净检出中设置 ANCHORRAG_DATA 和 ANCHORRAG_MODELS 为临时绝对路径。运行 python -X utf8 -m unittest discover -s tests，逐个对 console 的 JavaScript 文件运行 node --check。tests/test_contracts.py 覆盖 MCP 协议、管理中心子进程、安装清单和三个扩展样例。可用 start_console.bat --test 手工启动本地测试实例，地址含一次性凭据，禁止公开。测试模式仍需隔离数据目录。
+3. 新格式在 document_paths.allowed 声明后缀，在 pages3.READER_FACTORIES 显式装配读取器工厂。重排模型沿 rag 中的 Scorer 注入，传入实际模型标签。新增核查规则加入 fact_check.SENTENCE_RULES，声明和证据共用同一规则，冲突证据需验证歧义处理。不要从资料目录加载插件。
+4. 对同一候选提交检查 VERSION、变更记录、依赖锁、安装清单及标签。Windows x64 构建使用完整 Python 3.13 和 Inno Setup，执行 python installer/build.py --iscc 编译器路径。分别核验 SHA256SUMS.txt、便携版解压启动和 Sandbox 安装，检查路径配置及卸载后数据保留。离线检索包另用 --offline-models 指定模型目录验证。
+5. 以旧版更新器加载旧标签及候选源码包，验证首次直升、已有安装记录的再次升级、本地修改保护、探测失败回滚、写入安装记录后中断恢复。用合成旧任务检查续跑及回退可读性。新版回滚遇到非预期安装记录或文件改动会保留现场，先备份并核对更新目录中的 manifest.json、installed.json 和待恢复日志，禁止直接删除日志或覆盖资料库。通过演练不代表已发布。

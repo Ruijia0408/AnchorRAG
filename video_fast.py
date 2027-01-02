@@ -5,9 +5,8 @@ import hashlib
 import struct
 import subprocess
 
-import media_v1
+from media_decode import FORMATS, run
 import source
-import speech
 
 
 def split_png(blob: bytes):
@@ -42,8 +41,8 @@ def batch_png(p, idx: int, times: list[int], path_for, one) -> list[str]:
         for t in times
     )
     try:
-        data = speech.run([
-            '-ss', str(start / 1000), '-format_whitelist', media_v1.FORMATS,
+        data = run([
+            '-ss', str(start / 1000), '-format_whitelist', FORMATS,
             '-i', str(p), '-map', f'0:{idx}', '-an',
             '-vf', f"select='{expr}'", '-fps_mode', 'passthrough',
             '-frames:v', str(len(times)), '-vcodec', 'png', '-f', 'image2pipe', 'pipe:1',

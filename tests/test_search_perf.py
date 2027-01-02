@@ -11,6 +11,7 @@ import index_state
 
 try:
     import rag
+    import retrieval_runtime as runtime
     import source
 except ImportError:
     rag = None
@@ -175,29 +176,87 @@ class SearchPerformance(unittest.TestCase):
             self.assertNotEqual(source.key(path), original)
 
     def test_cached_scores_do_not_mix_batches_or_queries(self):
-        with patch.object(rag, 'rank_batch', return_value=[1., 2.]) as batch:
+        with patch.object(runtime, 'rank_batch', return_value=[1., 2.]) as batch:
             for texts in [('a','b'), ('a','b'), ('b','a'), ('a','c')]:
                 self.assertEqual(rag._batch_scores('q', texts), (1., 2.))
             self.assertEqual(batch.call_count, 3)
-        with patch.object(rag, 'encode', return_value=rag.np.array([3.])) as encode:
+        with patch.object(runtime, 'encode', return_value=rag.np.array([3.])) as encode:
             for q, body in [('q','a'), ('q','a'), ('q2','a'), ('q','b')]:
                 self.assertEqual(rag._score(q, body), 3.)
             self.assertEqual(encode.call_count, 3)
 
     def test_failure_is_not_cached(self):
-        with patch.object(rag, 'vector', side_effect=[RuntimeError(), 'ok']) as vec:
+        with patch.object(runtime, 'vector', side_effect=[RuntimeError(), 'ok']) as vec:
             with self.assertRaises(RuntimeError):
                 rag._query_vector('q')
             self.assertEqual(rag._query_vector('q'), 'ok')
             self.assertEqual(rag._query_vector('q'), 'ok')
             self.assertEqual(vec.call_count, 2)
 
+    def test_scoped_card_search_uses_index_and_preserves_selection(self):
+        with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as tmp, \
+                patch.object(rag, 'docs', Path(tmp)), patch.object(source, 'docs', Path(tmp)), \
+                patch.object(rag, 'DB_PATH', Path(tmp)/'db'), patch('catalog.docs', Path(tmp)), \
+                patch('policy.lookup', return_value={'basis': 'text', 'action': 'text'}), \
+                closing(sqlite3.connect(rag.DB_PATH)) as db:
+            folder = Path(tmp)/'A_%'
+            p = folder/'子目录'/'one.txt'
+            p.parent.mkdir(parents=True)
+            p.write_text('one')
+            name = p.relative_to(tmp).as_posix()
+            db.executescript("""
+                create table origin(id,path,page,part,h);
+                create table vec(id,body,v);
+                create table unit(uid,name,h,page,card,checked,alias,reuse);
+            """)
+            card = '{"points":["one"],"formulas":[],"links":[],"note":"one"}'
+            insert = 'insert into unit values(?,?,?,?,?,?,?,?)'
+            h = source.key(p)
+            db.executemany(insert, [
+                ('x', name, h, 1, card, 1, None, 0),
+                ('x', str(p.relative_to(tmp)), h, 2, card, 1, None, 1),
+                ('x', name, h, 3, card, 0, None, 0),
+                ('alias', name, h, 4, card, 1, 2, 0),
+                ('old', name, 'stale', 5, card, 1, None, 0),
+                ('other', 'A_%2/one.txt', h, 6, card, 1, None, 0),
+            ])
+            db.commit()
+
+            def search(scope):
+                return rag.search_index('one', scope=scope, refresh=False, enhance=False)['knowledge']
+
+            expected = [{'file': str(p.relative_to(tmp)), 'page': 2,
+                         'verified': True, 'model_note': 'one one', 'basis': 'text'}]
+            self.assertEqual(search(folder.name), expected)  # First search upgrades old databases.
+            self.assertEqual(search(name), expected)
+            self.assertEqual(search(''), expected)
+
+            # Count SQLite VM work instead of wall time, which varies across CI hosts.
+            def steps():
+                ticks = []
+                db.set_progress_handler(lambda: ticks.append(1), 10)
+                try:
+                    rows = list(rag._card_rows(db.cursor(), Path(folder.name)))
+                    self.assertEqual([r[3] for r in rows], [5, 2, 1, 3])
+                finally:
+                    db.set_progress_handler(None, 0)
+                return len(ticks)
+
+            before = steps()
+            db.executemany(insert, ((str(i), 'B/two.txt', h, i, card, 1, None, 0)
+                                    for i in range(5000)))
+            db.commit()
+            self.assertLessEqual(steps(), before + 20)
+            with patch.object(rag, '_card_rows', wraps=rag._card_rows) as read_cards:
+                self.assertEqual(search(folder.name), expected)
+                self.assertEqual(read_cards.call_args.args[1], Path(folder.name))
+
     def test_repeat_rechecks_original_and_skips_unrelated_scans(self):
         # Match dbcore.location(): Windows runners may expose TEMP via an 8.3 alias.
         with tempfile.TemporaryDirectory(dir=Path(tempfile.gettempdir()).resolve()) as tmp, \
                 patch.object(source, 'docs', Path(tmp)), patch.object(rag, 'docs', Path(tmp)), patch.object(rag, 'DB_PATH', Path(tmp)/'db'), \
-                patch.object(rag, 'vector', return_value=rag.np.ones(1, dtype='float32')), \
-                patch.object(rag, 'encode', return_value=rag.np.array([1.])) as encode, \
+                patch.object(runtime, 'vector', return_value=rag.np.ones(1, dtype='float32')), \
+                patch.object(runtime, 'encode', return_value=rag.np.array([1.])) as encode, \
                 patch('policy.lookup', return_value={'basis':'text', 'action':'text'}), \
                 patch.object(rag, 'sync', return_value=[]) as sync:
             p = Path(tmp)/'A'/'page.txt'

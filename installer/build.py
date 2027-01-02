@@ -11,6 +11,9 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from release_files import installation_files
+
 DIST = ROOT / 'dist'
 VERSION = (ROOT / 'VERSION').read_text().strip()
 NAME = f'AnchorRAG-{VERSION}-win-x64'
@@ -47,6 +50,15 @@ def runtime(dest, cache):
     (dest / 'sitecustomize.py').write_text('import pywin32_bootstrap\n')
 
 
+def stage_program(app, tracked=None):
+    """Build the common source tree for portable ZIP and Inno Setup."""
+    if tracked is None:
+        tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=ROOT).decode().split('\0')
+    for rel in installation_files(tracked):
+        (app / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, app / rel)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--iscc', default='ISCC.exe')
@@ -59,24 +71,17 @@ def main():
     with tempfile.TemporaryDirectory(dir=DIST) as work:
         app = Path(work) / 'app'
         runtime(app / 'runtime', cache)
-        for rel in subprocess.check_output(['git', 'ls-files'], cwd=ROOT).decode().splitlines():
-            path = Path(rel)
-            if path.parts[0] in ('console', 'scripts', 'agent-presets') or (
-                len(path.parts) == 1 and (path.suffix in ('.py', '.md', '.bat', '.ps1', '.txt') or rel in ('LICENSE', 'VERSION'))
-            ):
-                (app / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(ROOT / path, app / path)
+        stage_program(app)
         with tempfile.TemporaryDirectory() as data:
             subprocess.run([app / 'runtime/python.exe', '-B', '-X', 'utf8', '-c',
                             'import control, rag, win32crypt, tkinter, cv2, pymupdf, sherpa_onnx, mcp.server.mcpserver; tkinter.Tk().destroy()'],
-                           cwd=app, env=dict(os.environ, ANCHORRAG_DATA=data), check=True)
+                           cwd=app, env=dict(os.environ, ANCHORRAG_DATA=data, ANCHORRAG_MODELS=str(Path(data) / 'models')), check=True)
         portable = Path(shutil.make_archive(str(DIST / (NAME + '-portable')), 'zip', app))
         subprocess.run([args.iscc, f'/DSource={app}', f'/DVersion={VERSION}', f'/O{DIST}',
                         ROOT / 'installer/AnchorRAG.iss'], check=True)
         setup = DIST / (NAME + '-setup.exe')
         products = [portable, setup]
         if args.offline_models:
-            sys.path.insert(0, str(ROOT))
             from model_manifest import FILES
             inputs = [f for k in ('bge', 'rank') for f in FILES[k]]
             for name, size, sha, _ in inputs:

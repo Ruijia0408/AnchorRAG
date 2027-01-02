@@ -16,7 +16,8 @@ from dbcore import DB_PATH, connect, table_exists
 import media_v1
 import source
 from source import docs, key, root
-import speech
+import media_store
+from media_timeline import SIDE
 
 DB = DB_PATH
 INBOX = '00_自动归类'
@@ -69,11 +70,13 @@ $n.Dispose()
 """
 
 
-def schema(conn) -> None:
-    import video3
+def sidecars(p: Path) -> list[Path]:
+    return [safe(s) for ext in sorted(SIDE) if (s := p.with_suffix(ext)).is_file()]
 
-    video3.schema(conn)
-    speech.schema(conn)
+
+def schema(conn) -> None:
+    media_store.video_schema(conn)
+    media_store.speech_schema(conn)
     conn.executescript("""
     create table if not exists intake(seq integer primary key,src text,dst text,h text,method text,why text,status text,ts integer);
     create index if not exists intake_dst on intake(dst,h);
@@ -226,7 +229,7 @@ def move(c, p: Path, dest: Path, h: str, method: str, why: str) -> int:
     moved = []
     try:
         if p.suffix.lower() in MEDIA:
-            sides = speech.sidecars(p)
+            sides = sidecars(p)
             if sides and any(x != p and x.stem.casefold() == p.stem.casefold() and x.suffix.lower() in MEDIA for x in p.parent.iterdir()):
                 raise ValueError('同名媒体共用字幕，请分别存放')
             for q in sides:

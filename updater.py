@@ -12,13 +12,12 @@ import tempfile
 import urllib.request
 import zipfile
 
-from dbcore import atomic_write, write_json
+from dbcore import APP_VERSION, atomic_write, write_json
+from release_files import CURRENT, REQUIRED, managed
 
 REPO = 'Ruijia0408/AnchorRAG'
 RELEASES = f'https://github.com/{REPO}/releases'
 LIMIT = 24 * 1024 * 1024
-REQUIRED = {'VERSION', 'control.py', 'rag.py', 'dbcore.py', 'idle_index.py',
-            'console/app.js', 'console/index.html', 'requirements.txt'}
 
 
 def version(value):
@@ -41,13 +40,6 @@ def latest_release():
         latest = data['tag_name'].removeprefix('v')
         version(latest)
     return latest
-
-
-def managed(name):
-    return name in {'VERSION', 'LICENSE', 'README.md', 'OPERATIONS.md', 'CHANGELOG.md',
-                    'requirements.txt', 'requirements-media.txt', 'setup.ps1', 'setup.bat',
-                    'start_console.bat', 'start_index.bat', 'start_memory.bat'} or bool(
-        re.fullmatch(r'(?:scripts/)?[a-zA-Z0-9_]+\.py|console/[\w-]+\.(?:js|css|svg|ico|html|json|txt)', name))
 
 
 def archive(tag):
@@ -77,7 +69,9 @@ def archive(tag):
             if name.endswith('.py'):
                 compile(body, name, 'exec')
             files[name] = body
-    if not REQUIRED <= files.keys() or files['VERSION'].strip() != tag.encode():
+    # Receipt reconstruction may request an older tag that predates the runtime split.
+    required = CURRENT if version(tag) > version(APP_VERSION) else REQUIRED
+    if not required <= files.keys() or files['VERSION'].strip() != tag.encode():
         raise ValueError('更新包不完整或版本不符')
     return files
 
@@ -147,6 +141,9 @@ def recover(root):
     original_receipt = _read(folder / 'installed.json')
     if 'receipt' in record and _checksum(original_receipt) != record['receipt']:
         raise ValueError('更新前安装记录校验失败')
+    current_receipt = _read(receipt)
+    if 'next_receipt' in record and _checksum(current_receipt) not in (record['receipt'], record['next_receipt']):
+        raise ValueError('更新中断后安装记录已变化，保留现场')
     for path, current, saved in plan:
         if _read(path) != current:
             raise ValueError(f'回滚期间文件已变化：{path.name}')
@@ -154,6 +151,8 @@ def recover(root):
             path.unlink(missing_ok=True)
         else:
             atomic_write(path, saved)
+    if _read(receipt) != current_receipt:
+        raise ValueError('回滚期间安装记录已变化，保留现场')
     if original_receipt is None:
         receipt.unlink(missing_ok=True)
     else:
@@ -206,9 +205,12 @@ def apply(root, current, latest, old, new):
     previous = _read(receipt)
     if previous is not None:
         atomic_write(folder / 'installed.json', previous)
+    next_receipt = json.dumps(dict(version=latest, hashes={
+        name: _checksum(body) for name, body in new.items()
+    }), ensure_ascii=False, indent=2).encode('utf-8')
     record.update(before={n: _checksum(body) for n, body in changed.items()},
                   after={n: _checksum(new.get(n)) for n in changed},
-                  receipt=_checksum(previous))
+                  receipt=_checksum(previous), next_receipt=_checksum(next_receipt))
     write_json(folder / 'manifest.json', record)
     write_json(journal, record)
     try:
@@ -223,9 +225,9 @@ def apply(root, current, latest, old, new):
         for name, body in new.items():
             if _read(target(root, name)) != body:
                 raise ValueError(f'更新后文件校验失败：{name}')
-        write_json(receipt, dict(version=latest, hashes={
-            name: hashlib.sha256(body).hexdigest() for name, body in new.items()
-        }))
+        if _read(receipt) != previous:
+            raise ValueError('更新期间安装记录已变化，保留现场')
+        atomic_write(receipt, next_receipt)
         journal.unlink()
     except Exception:
         recover(root)

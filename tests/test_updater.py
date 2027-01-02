@@ -87,6 +87,35 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '本地修改'):
             updater.installed_files(self.root, '1.0.6')
 
+    def test_recovery_does_not_overwrite_external_receipt(self):
+        receipt = self.root / 'Background/updates/installed.json'
+        with patch.object(updater, 'probe', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        receipt.write_bytes(b'external')
+        with self.assertRaisesRegex(ValueError, '安装记录'):
+            updater.recover(self.root)
+        self.assertEqual(receipt.read_bytes(), b'external')
+        self.assertEqual((self.root / 'VERSION').read_bytes(), self.new['VERSION'])
+        self.assertTrue((self.root / 'Background/update-pending.json').exists())
+
+    def test_interrupted_after_receipt_restores_previous_install(self):
+        receipt = self.root / 'Background/updates/installed.json'
+        updater.atomic_write(receipt, b'previous')
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path.name == 'update-pending.json':
+                raise KeyboardInterrupt
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(updater, 'probe'), patch.object(Path, 'unlink', autospec=True, side_effect=interrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.apply()
+        self.assertNotEqual(receipt.read_bytes(), b'previous')
+        updater.recover(self.root)
+        self.assertEqual(receipt.read_bytes(), b'previous')
+        self.assertEqual((self.root / 'VERSION').read_bytes(), self.old['VERSION'])
+
     def test_modes_and_busy_wait(self):
         try:
             import control

@@ -58,7 +58,7 @@ def resolve_target(shelf: str, subfolder: str = '') -> Path:
 def unique_stem(folder: Path, stem: str, ext: str) -> str:
     cand = stem
     n = 2
-    while (folder / (cand + ext)).exists() or catalog.speech.sidecars(folder / (cand + ext)):
+    while (folder / (cand + ext)).exists() or catalog.sidecars(folder / (cand + ext)):
         cand = f'{stem} ({n})'
         n += 1
     return cand

@@ -14,6 +14,8 @@ import traceback
 
 import psutil
 
+from device_load import gpu
+
 from dbcore import BACKGROUND, DB_PATH, DOCS, ROOT, open_db, read_json, write_json
 
 STATE = BACKGROUND
@@ -92,23 +94,6 @@ def idle() -> int:
 def ac() -> bool:
     power = (ct.c_ubyte * 12)()
     return bool(ct.windll.kernel32.GetSystemPowerStatus(ct.byref(power))) and power[0] == 1
-
-
-def gpu() -> tuple[int, int]:
-    try:
-        smi = Path(os.environ['SystemRoot']) / 'System32/nvidia-smi.exe'
-        out = subprocess.check_output(
-            [str(smi), '--query-gpu=utilization.gpu,memory.free', '--format=csv,noheader,nounits'],
-            timeout=6, creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL,
-        )
-        values = [[int(n.strip()) for n in line.split(b',')] for line in out.splitlines() if line.strip()]
-        return max(v[0] for v in values), min(v[1] for v in values)
-    except Exception:
-        try:
-            from asr_vulkan import windows_load
-            return windows_load()
-        except Exception:
-            return 101, 0
 
 
 def idle_resources(busy, free, minimum):

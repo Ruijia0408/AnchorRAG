@@ -24,7 +24,7 @@
       btnEl.innerHTML = theme === 'dark' ? SUN_SVG : MOON_SVG;
       btnEl.title = theme === 'dark' ? '切换浅色模式' : '切换暗色模式';
     }
-    if (typeof key !== 'undefined' && key && !location.hash) api('theme', { dark: theme === 'dark' }).catch(() => {});
+    if (sessionReady()) api('theme', { dark: theme === 'dark' }).catch(() => {});
   }
 
   function ensureDrawer() {
@@ -195,7 +195,8 @@
     window.syncUpdateBar();
   }
 
-  const baseOpenDoc = window.openDoc;
+  const baseOpenDoc = fullPreview;
+  window.fullPreview = fullPreview;
   window.go = function (k, position=null) {
     ensureDrawer();
     hideMenu();
@@ -207,7 +208,6 @@
     if(!position) window.scrollTo(0, 0);
     renderWorkbench(k, position);
   };
-  window.fullPreview = baseOpenDoc;
   window.openDoc = function (id, page = 1, forceModal = false) {
     if (forceModal) return baseOpenDoc(id, page, true);
     return openDocDrawer(id, page);

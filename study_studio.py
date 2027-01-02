@@ -6,28 +6,14 @@ from pathlib import Path
 
 import adaptive_summary
 import catalog
+from course_styles import bound_style, clean_style, profiles
 import pages3
 import source
 
 MODES = {'自动判断':'auto', '轻量直读':'lite', '深度全量':'balanced', '严格全图':'strict'}
 
 
-def profiles():
-    path = source.root / 'Background/study_profiles.json'
-    return json.loads(path.read_text('utf8')) if path.exists() else dict(schemes={}, bindings={})
-
-
-def bound_style(target, default):
-    course = Path(target).parts[0] if Path(target).parts else ''
-    state = profiles()
-    saved = state.get('courses', {}).get(course)
-    if saved is None:
-        saved = state['schemes'].get(state['bindings'].get(course), {})
-    return {**default, **saved}
-
-
 def preferences(d):
-    import library3 as lib
     state = profiles()
     course = d['course']
     if course not in catalog.shelves():
@@ -38,7 +24,7 @@ def preferences(d):
             courses.pop(course, None)
             state['bindings'].pop(course, None)
         else:
-            clean = lib.clean_style(d['style'])
+            clean = clean_style(d['style'])
             if clean['mode'] not in MODES:
                 raise ValueError('无效模式')
             courses[course] = clean
@@ -52,7 +38,6 @@ def preferences(d):
 
 
 def update_profile(d):
-    import library3 as lib
     state = profiles()
     schemes, bindings = state['schemes'], state['bindings']
     name = d['name'].strip()
@@ -62,7 +47,7 @@ def update_profile(d):
         schemes.pop(name, None)
         state['bindings'] = {k:v for k,v in bindings.items() if v != name}
     else:
-        clean = lib.clean_style(d['style'])
+        clean = clean_style(d['style'])
         if clean['mode'] not in MODES:
             raise ValueError('无效模式')
         schemes[name] = clean

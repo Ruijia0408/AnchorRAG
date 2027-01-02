@@ -1,5 +1,4 @@
 """Filesystem operations for the console. Use the Windows Recycle Bin for deletes."""
-from contextlib import contextmanager
 from pathlib import Path
 import hashlib
 import os
@@ -11,7 +10,7 @@ import time
 import catalog
 import material_notes
 import source
-from dbcore import BACKGROUND, DOCS, table_exists
+from dbcore import index_lock, BACKGROUND, DOCS, table_exists
 
 TABLES = ('stamp', 'source_page', 'origin', 'filing', 'media_info', 'media_slot', 'speech_link')
 
@@ -49,16 +48,8 @@ class IndexBusy(ValueError):
     pass
 
 
-@contextmanager
 def exclusive():
-    import msvcrt
-    with (BACKGROUND / 'sync.lock').open('a+b') as lock:
-        lock.seek(0)
-        try:
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError as exc:
-            raise IndexBusy('索引正在处理，请等待本轮结束再操作') from exc
-        yield
+    return index_lock(BACKGROUND, error=IndexBusy, message='索引正在处理，请等待本轮结束再操作')
 
 
 def scan(paths):
@@ -102,7 +93,7 @@ def expand(paths):
     for p in paths:
         yield p, p
         if p.is_file() and p.suffix.lower() in catalog.MEDIA:
-            sides = catalog.speech.sidecars(p)
+            sides = catalog.sidecars(p)
             if sides and any(q != p and q.stem.casefold() == p.stem.casefold()
                              and q.suffix.lower() in catalog.MEDIA for q in p.parent.iterdir()):
                 raise ValueError('同名媒体共用字幕，请先分开存放')
@@ -175,9 +166,9 @@ def apply_pairs(c, pairs, op):
     if op in ('move', 'copy', 'rename'):
         for src, dst in pairs:
             if src.is_file() and src.suffix.lower() in catalog.MEDIA:
-                if catalog.speech.sidecars(dst):
+                if catalog.sidecars(dst):
                     raise ValueError('目标目录已有同名字幕')
-                if catalog.speech.sidecars(src) and any(
+                if catalog.sidecars(src) and any(
                     q.stem.casefold() == dst.stem.casefold() and q.suffix.lower() in catalog.MEDIA
                     for q in dst.parent.iterdir()
                 ):

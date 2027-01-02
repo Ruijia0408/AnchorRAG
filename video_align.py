@@ -12,6 +12,8 @@ import unicodedata
 from pathlib import Path
 
 from dbcore import table_exists
+import media_store
+from video_evidence import separate_hints, short_time
 
 REV = 'bge-m3+anchors-2'
 
@@ -246,9 +248,8 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
                     measurement = tail
             if measurement:
                 from anchor_qa import quantities
-                import video3
                 body = next((s for stamp,s,_ in cand if stamp==t), '')
-                shown = quantities(video3.separate_hints({},t,body))
+                shown = quantities(separate_hints({},t,body))
                 spoken = spoken_quantities(measurement)
                 if shown and spoken:
                     if shown.isdisjoint(spoken):
@@ -272,19 +273,17 @@ def resolve(c, events, vec=None, guard=None, voice=None) -> dict:
 
 
 def records(c, job: str, voice: str):
-    import video3
 
     return c.execute("""
         select a,b,src,raw,clean,flag,attempts from speech_part where job=? union all
         select e.t,e.t,'frame',f.body,f.body,f.flag,e.reason from video_event e
         join video_pick k using(job,t) join video_fact f on f.frame=e.frame and f.version=?
         where e.job=? order by 1,2,3
-    """, (voice, video3.VERSION, job)).fetchall()
+    """, (voice, media_store.VERSION, job)).fetchall()
 
 
 def build(c, gate=None) -> None:
-    import rag
-    import video3
+    import retrieval_runtime
 
     schema(c)
     items = c.execute("""
@@ -294,7 +293,7 @@ def build(c, gate=None) -> None:
 
     @functools.lru_cache(384)
     def vector(text: str):
-        return rag.vector(text[:1200])
+        return retrieval_runtime.vector(text[:1200])
 
     old_phase = getattr(gate, 'phase', None)
     try:
@@ -302,8 +301,8 @@ def build(c, gate=None) -> None:
             gate.phase = '关联视频画面与语音'
         total = len(items)
         for i, (p, h, voice) in enumerate(items, 1):
-            job = video3.key(h)
-            if video3.status(c, h)['state'] not in ('done', 'risk'):
+            job = media_store.key(h)
+            if media_store.status(c, h)['state'] not in ('done', 'risk'):
                 continue
 
             def check():
@@ -322,7 +321,7 @@ def build(c, gate=None) -> None:
 
 
 def attach(out: dict, links: dict, rows) -> dict:
-    from video3 import short_time as label
+    label = short_time
 
     selected = [(a, (t, why)) for r in rows for a, t, why in links.get(tuple(r[:3]), [])]
     if selected:

@@ -1,4 +1,5 @@
 @echo off
+setlocal
 chcp 65001 >nul
 set "ROOT=%~dp0"
 if exist "%ROOT%runtime\python.exe" (
@@ -10,4 +11,8 @@ if exist "%ROOT%runtime\python.exe" (
 ) else (
     set "PY=python"
 )
-"%PY%" -X utf8 "%ROOT%control.py"
+if /I "%~1"=="--test" (
+    "%PY%" -X utf8 "%ROOT%control.py" --test
+) else (
+    "%PY%" -X utf8 "%ROOT%control.py"
+)

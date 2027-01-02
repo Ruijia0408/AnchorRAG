@@ -19,13 +19,13 @@ from PIL import Image, ImageOps
 
 from dbcore import compact_text, pack_json, sha256_bytes
 from localvision import Batch
+from page_formats import ImageReader, PdfReader, TextReader, _has_diagram, _has_figure, _PUA_RE
 from source import *  # noqa: F401,F403 — preserve wildcard exports for callers
 
 store = cache / 'qwen-v1'
 store.mkdir(exist_ok=True)
 
 _BADGE_RE = re.compile(r'重点|考点|难点|回顾|了解|必掌握|熟练掌握|★|☆')
-_PUA_RE = re.compile(r'[\ufffd\ue000-\uf8ff]')
 _WS_RE = re.compile(r'\s+')
 mathpat = re.compile(r'[≠≈≥≤∑∫∂√∞±∇∏∈∝α-ω=^]|[A-Za-z]\s*[/×*]\s*[A-Za-z]|公式|推导|定理|矩阵|电路图|如图')
 
@@ -130,8 +130,37 @@ def as_visual(path: Path) -> Path:
     return dest
 
 
+# Additional readers are keyed by lowercase suffix, with a (path, file_hash) factory.
+# Keep document_paths.allowed in sync for discovery. Never load code from documents.
+READER_FACTORIES = {}
+
+
+def reader(path: Path, file_hash=None):
+    """Resolve conversions lazily so borrowed PDF handles stay open for the entire pass."""
+    factory = READER_FACTORIES.get(path.suffix.lower())
+    if factory is not None:
+        return factory(path, file_hash)
+    if not visual(path):
+        return TextReader(path, split_text)
+    if path.suffix.lower() in images:
+        def original(number, edge):
+            return render(path, number, edge)
+
+        def image_hash(number, document):
+            with Image.open(io.BytesIO(original(number, 1800))) as image:
+                return _perceptual_hash(image)
+
+        return ImageReader(path, original, image_hash)
+    speaker_notes = None
+    if path.suffix.lower() == '.pptx':
+        def speaker_notes(number):
+            return notes(path, file_hash or key(path))[number - 1]
+    return PdfReader(lambda: fitz.open(pdf(as_visual(path))), render_page_obj,
+                     lambda number, doc: _page_hash(doc[number - 1]), speaker_notes)
+
+
 def length(path: Path) -> int:
-    return count(as_visual(path)) if visual(path) else len(split_text(path))
+    return reader(path).length()
 
 
 def target(zf: zipfile.ZipFile, name: str, rel: str | None = None, end: str = '') -> str | None:
@@ -166,7 +195,11 @@ def notes(path: Path, h: str) -> list[str]:
 
 
 def display(path: Path, page_no: int, edge: int = 2000) -> bytes:
-    return render(as_visual(path), page_no, edge)
+    # Keep legacy direct rendering available to callers requesting a text preview.
+    adapter = reader(path)
+    if adapter.image is None:
+        return render(as_visual(path), page_no, edge)
+    return adapter.image(page_no, edge)
 
 
 def region_image(path: Path, page: int, region: list[float]) -> bytes:
@@ -188,42 +221,6 @@ def region_image(path: Path, page: int, region: list[float]) -> bytes:
         buf=io.BytesIO()
         piece.save(buf,format='PNG')
         return buf.getvalue()
-
-
-def _has_diagram(page) -> bool:
-    """Distinguish real vector diagrams/curves from ordinary rules, borders, callout boxes and table lines."""
-    area = max(1.0, page.rect.get_area())
-    complex_ops = 0
-    rects = 0
-    for g in page.get_drawings():
-        items = g.get('items') or []
-        if g.get('type') == 'f' and len(items) == 1 and items[0][0] == 're' and g['rect'].get_area() > 0.95 * area:
-            continue
-        for it in items:
-            op = it[0]
-            if op in ('c', 'qu'):
-                complex_ops += 1
-            elif op == 'l':
-                p1, p2 = it[1], it[2]
-                if abs(p1.x - p2.x) >= 2.5 and abs(p1.y - p2.y) >= 2.5:
-                    complex_ops += 1
-            elif op == 're':
-                rects += 1
-        if complex_ops >= 4:
-            return True
-    return rects >= 45
-
-
-def _has_figure(page) -> bool:
-    """Ignore tiny 1px spacers/decorative icons; flag genuine embedded figures."""
-    area = max(1.0, page.rect.get_area())
-    for img in page.get_image_info():
-        w, h = img.get('width', 0), img.get('height', 0)
-        bbox = img.get('bbox')
-        box_area = abs((bbox[2] - bbox[0]) * (bbox[3] - bbox[1])) if bbox and len(bbox) == 4 else w * h
-        if w >= 48 and h >= 48 and box_area >= 0.006 * area:
-            return True
-    return False
 
 
 def scan_cues(page, native: str | None = None) -> dict:
@@ -399,9 +396,7 @@ def _cached_page(uid: str) -> dict | None:
 
 def index_document(path: Path):
     """One PDF handle per index pass, including converted presentations."""
-    if visual(path) and path.suffix.lower() not in images:
-        return fitz.open(pdf(as_visual(path)))
-    return nullcontext(None)
+    return reader(path).open()
 
 
 def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
@@ -424,65 +419,20 @@ def extract(path: Path, page_no: int, *, document=None, index_db=None) -> dict:
     if mapped and (saved := _cached_page(mapped)):
         return saved
 
-    native = ''
-    extra = ''
-    mixed = draw = bad = False
-    ph = ''
-    is_vis = visual(path)
-    is_pdf = is_vis and path.suffix.lower() not in images
-    handle = fitz.open(pdf(as_visual(path))) if is_pdf and document is None else nullcontext(document)
+    adapter = reader(path, file_hash)
+    handle = adapter.open() if document is None else nullcontext(document)
     with handle as doc:
-        if not is_vis:
-            native = split_text(path)[page_no - 1]
-            raw = b'text'
-        elif not is_pdf:
-            with Image.open(path) as im:
-                rgb = ImageOps.exif_transpose(im).convert('RGBA')
-                raw = sha(repr(rgb.size).encode() + rgb.tobytes()).encode()
-            mixed = True
-            bad = bool(_PUA_RE.search(native))
-        else:
-            page = doc[page_no - 1]
-            native = page.get_text(sort=True)
-            draw = _has_diagram(page) or bool(page.first_annot)
-            mixed = _has_figure(page)
-            annotations = [a.info.get('content', '') for a in page.annots()]
-            extra = '\n'.join(annotations)
-            if path.suffix.lower() == '.pptx':
-                extra += '\n' + notes(path, file_hash)[page_no - 1]
-            bad = bool(_PUA_RE.search(native))
-            if mixed or draw or bad or len(native.strip()) < 20:
-                raw = render_page_obj(page, 2600)
-                raw += b''.join(x['digest'] for x in page.get_image_info(hashes=True))
-            else:
-                raw = b'pdf-text'
-
-        uid = sha(raw + packed([native, extra, draw, mixed]))
-        del raw
+        content = adapter.read(page_no, doc)
+        uid = content.uid
         if saved := _cached_page(uid):
             atomic(meta, uid.encode())
             return saved
 
-        if is_vis and (mixed or draw or bad or not native.strip()):
-            if is_pdf:
-                ph = _page_hash(page)
-            else:
-                with Image.open(io.BytesIO(display(path, page_no, 1800))) as image:
-                    ph = _perceptual_hash(image)
+        ph = ''
+        if adapter.visual and (content.mixed or content.draw or content.bad or not content.native.strip()):
+            ph = adapter.fingerprint(page_no, doc)
 
-    value = '\n'.join(v for v in (native.strip(), extra.strip()) if v)
-    obj = {
-        'uid': uid,
-        'visual': is_vis,
-        'native': native,
-        'extra': extra.strip(),
-        'text': value,
-        'draw': draw,
-        'mixed': mixed,
-        'bad': bad,
-        'ph': ph,
-        'error': '',
-    }
+    obj = content.record(adapter.visual, ph)
     atomic(store / f'{uid}.base', packed(obj))
     atomic(meta, uid.encode())
     return obj

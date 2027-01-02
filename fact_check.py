@@ -5,6 +5,8 @@ import re
 import unicodedata
 
 
+_LAYOUT = str.maketrans({**{n: chr(n-0xfee0) for n in range(0xff01, 0xff5f)},
+                         '℃': '°C', 'º': '°', '−': '-', 'µ': 'μ'})
 _UNITS = {}
 for dimension, scales in {
     'mass': {3:'kg 千克', 0:'g 克', -3:'mg 毫克', -6:'μg 微克'},
@@ -53,8 +55,8 @@ _SKIP = re.compile(r'错误示例|错误说法|误区|反例|错例|误写|纠�
 
 def _slot(sentence, match, kind, value):
     # Retain the rest of the sentence, including conditions and other quantities.
-    key = _SPACE.sub('', sentence[:match.start()] + '|' + sentence[match.end():]).casefold()
-    if len(re.findall(r'[a-z\u3400-\u9fff]', key)) >= 2:
+    key = _SPACE.sub('', sentence[:match.start()] + '|' + sentence[match.end():])
+    if len(re.findall(r'[a-zA-Z\u3400-\u9fff]', key)) >= 2:
         yield (kind, key), value, match[0], sentence
 
 
@@ -81,13 +83,34 @@ def _properties(s):
         yield ('trend', (x, direction, y, group)), result, '越'+result, s
 
 
+def _quantity(raw, unit):
+    dim, scale = _UNITS.get(unit, ('number', 0))
+    value = Decimal(raw).scaleb(scale)
+    if dim == 'celsius':
+        return 'kelvin', value + Decimal('273.15')
+    return dim, value
+
+
+def quantities(text):
+    """Also handle short quotes such as '10 mg' with no grammatical subject."""
+    for raw, unit in _NUMBER.findall(text.translate(_LAYOUT)):
+        if len(raw) <= 24:
+            yield _quantity(raw, unit)
+
+
+# Each rule yields ((kind, subject), value, display, sentence) for both sides.
+SENTENCE_RULES = (_properties,)
+
+
 def patterns(text):
-    text = unicodedata.normalize('NFKC', (text or '').replace('ºC','°C')).replace('−', '-').replace('**', '')
+    # Keep superscripts, subscripts and case-sensitive symbols distinct.
+    text = unicodedata.normalize('NFC', text or '').translate(_LAYOUT).replace('**', '')
     for sentence in _SPLIT.split(text):
         s = re.sub(r'^\s*(?:[-*#•]+\s*|\d+[、)]\s+)', '', sentence).strip()
         if not s or len(s) > 500 or _SKIP.search(s) or '$' in s:
             continue
-        yield from _properties(s)
+        for rule in SENTENCE_RULES:
+            yield from rule(s)
         # Compare a quantified subject even when the neighbouring explanation changes.
         # Retain conditional clauses to avoid conflating different circumstances.
         if not re.search(r'如果|若|除非|条件下|时[，,]|当|只有|假设|并非|不是', s):
@@ -100,11 +123,7 @@ def patterns(text):
             raw, unit = match.groups()
             if len(raw) > 24 or (not unit and not re.search(r'为|等于|是|达|约|[=:：]|\b(?:is|was|of)\b', s, re.I)):
                 continue
-            dim, scale = _UNITS.get(unit, ('number', 0))
-            value = Decimal(raw).scaleb(scale)
-            if dim == 'celsius':
-                dim, value = 'kelvin', value + Decimal('273.15')
-            yield from _slot(s, match, 'quantity', (dim, value))
+            yield from _slot(s, match, 'quantity', _quantity(raw, unit))
         for match in _PREDICATE.finditer(s):
             kind, side = _WORDS[match[0].lower()]
             yield from _slot(s, match, kind, side)
@@ -112,17 +131,16 @@ def patterns(text):
             clean, count = _NEG.subn(lambda m: _POSITIVE.get(m[0].lower(), ''), s)
             clean = re.sub(r'\b(depends|requires|contains|supports|increases|decreases)\b',
                            lambda m: m[1][:-1], clean, flags=re.I)
-            key = _SPACE.sub('', clean).casefold()
+            key = _SPACE.sub('', clean)
             if count <= 1 and len(key) >= 4:
                 yield ('negation', key), count, '否定' if count else '肯定', s
 
 
 def _includes(ref, location):
     name, unit, first, last, _ = ref
-    if unit:
-        return first <= location['unit'] <= last
     path = location['file'].replace('\\', '/').casefold()
-    return (first <= (location.get('page') or 0) <= last and
+    position = location['unit'] if unit else (location.get('page') or 0)
+    return (first <= position <= last and
             (not name or ('/' + path).endswith('/' + name.replace('\\', '/').casefold())))
 
 

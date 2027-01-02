@@ -296,6 +296,19 @@ def exercise():
     lib.read_pages('facts.txt', plan_id=facts['plan_id'])
     strict_result = summary_check(facts['plan_id'], original + ' p.1', output_format=facts['style']['format'], fact_mode='full')
     assert strict_result['complete'] and strict_result['checks']['semantic']['supported'] == 2, strict_result
+    assert strict_result['checks']['facts'] == 'extracted_claims_supported'
+    assert strict_result['checks']['fact_coverage']['supported'] == 2
+    def full_facts(text):
+        return summary_check(facts['plan_id'], text + ' p.1', output_format=facts['style']['format'], fact_mode='full')
+    marked = full_facts('补充知识：课外说明。' + original)
+    assert marked['complete'] and marked['checks']['facts'] == 'supported_except_supplements', marked
+    assert marked['checks']['fact_coverage']['supplements'] == 1
+    pending = full_facts('## 光合作用产生氧气\n' + original)
+    assert pending['blocked'] and pending['checks']['facts'] == 'needs_review', pending
+    assert pending['checks']['fact_coverage']['needs_review'] == 1
+    assert full_facts('## 样品质量为20 mg\n' + original)['blocked']
+    assert full_facts('补充知识：课外说明。样品质量为20 mg。' + original)['blocked']
+    assert full_facts(original + ' [other.txt] 单元1')['invalid_references']
     good = check(facts, original.replace('10 mg', '0.01 g') + ' p.1')
     assert good['complete'] and good['checks']['fact_comparisons'] >= 2, good
     for wrong in [original.replace('增大', '减小'), original.replace('10 mg', '10 g')]:
@@ -303,6 +316,11 @@ def exercise():
         assert bad['blocked'] and bad['fact_conflicts'], bad
         assert check(facts, wrong + '（第1段）')['fact_conflicts']
     strict = summary_plan('facts.txt', 'strict audit', 'strict')['job']
+    from summary_flow import _references
+    strict_plan = dict(target='facts.txt', start_page=1, end_page=1, media_files=0,
+                       job=strict, snapshot=[('facts.txt',)])
+    assert not _references(strict_plan, '[facts.txt] 单元1', 1)[1]
+    assert _references(strict_plan, '[other.txt] 单元1', 1)[1]
     assert lib.full_prepare(strict)['prepare']['pending'] == 0
     lib.full_read(strict, 1)
     wrong = original.replace('增大', '减小')

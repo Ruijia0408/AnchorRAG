@@ -78,7 +78,7 @@ class GpuSlot:
 
 
 def gpu_room(model, active=False):
-    from localvision import detect_gpu
+    from vision_backend import detect_gpu
     _, _, free = detect_gpu(force=True)
     # Leave a reserve after loading. Only the first adapter is probed.
     reserve = 2048

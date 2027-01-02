@@ -1,66 +1,26 @@
 """Local media intake. Never treat metadata as transcribed evidence."""
 from __future__ import annotations
 
-import functools
 import json
-import math
-import shutil
-import subprocess
 from pathlib import Path
 
-MEDIA = set('.mp4 .m4v .mkv .mov .webm .avi .mp3 .m4a .wav .flac .aac .opus .ogg .m4b .wma .wmv .ts'.split())
-FORMATS = 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mp3,wav,flac,aac,ogg,asf,mpegts'
+from document_paths import MEDIA
+from media_decode import FORMATS, exe, probe
 
 
-@functools.cache
-def exe(name: str) -> str:
-    from dbcore import ENGINE
-    local = ENGINE / f'{name}.exe'
-    found = str(local) if local.is_file() else (shutil.which(name) or str(Path('C:/msys64/ucrt64/bin') / f'{name}.exe'))
-    if not Path(found).is_file():
-        raise ValueError(f'缺少 {name}（请安装 FFmpeg 或将 {name}.exe 放入 engine/ 目录）')
-    return found
+def sidecars(p: Path) -> list[Path]:
+    import catalog
+
+    return catalog.sidecars(p)
 
 
-def probe(path: Path) -> dict:
-    try:
-        res = subprocess.run(
-            [
-                exe('ffprobe'), '-v', 'error',
-                '-protocol_whitelist', 'file,pipe',
-                '-format_whitelist', FORMATS,
-                '-show_entries', 'format=format_name,duration:format_tags=title:stream=index,codec_name,codec_type,width,height,sample_rate,channels,duration:stream_tags=language:stream_disposition=attached_pic',
-                '-of', 'json', str(path.resolve()),
-            ],
-            capture_output=True,
-            timeout=60,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            check=True,
-        )
-        obj = json.loads(res.stdout)
-    except (subprocess.SubprocessError, OSError, ValueError) as exc:
-        raise ValueError('媒体无法读取，请检查格式、文件完整性和 FFprobe') from exc
+def side_stamp(p: Path) -> str:
+    return json.dumps([(q.name, q.stat().st_size, q.stat().st_mtime_ns) for q in sidecars(p)])
 
-    fmt = obj.get('format', {})
-    streams = [s for s in obj.get('streams', []) if not s.get('disposition', {}).get('attached_pic')]
-    v = [s for s in streams if s.get('codec_type') == 'video']
-    a = [s for s in streams if s.get('codec_type') == 'audio']
-    subs = [s for s in streams if s.get('codec_type') == 'subtitle']
-    if not (v or a):
-        raise ValueError('无可用音视频轨道')
-    length = max(
-        (float(x.get('duration', 0)) for x in [fmt, *streams] if str(x.get('duration', '')).replace('.', '', 1).isdigit()),
-        default=0.0,
-    )
-    return {
-        'kind': '视频' if v else '音频',
-        'seconds': length if math.isfinite(length) and length > 0 else None,
-        'title': fmt.get('tags', {}).get('title', '')[:180],
-        'container': fmt.get('format_name'),
-        'video': v,
-        'audio': a,
-        'subtitles': subs,
-    }
+
+def stamp(p: Path) -> tuple[int, int, str]:
+    s = p.stat()
+    return s.st_mtime_ns, s.st_size, side_stamp(p)
 
 
 def register(c, p: Path, h: str | None = None, info: dict | None = None, *, verify_legacy=False) -> None:
@@ -138,8 +98,7 @@ def refresh(c, gate=None, *, verify_legacy=False, media=None) -> None:
 
 def listing(c) -> list[dict]:
     import source
-    import speech
-    import video3
+    import media_store
 
     out = []
     for path, size, body, state, h, copies in c.execute(
@@ -152,8 +111,8 @@ def listing(c) -> list[dict]:
             'path': Path(path).relative_to(source.docs).as_posix(),
             'size': size,
             'state': state,
-            'speech': speech.summary(c, path),
-            'visual': video3.status(c, h) if parsed.get('video') else None,
+            'speech': media_store.summary(c, path),
+            'visual': media_store.status(c, h) if parsed.get('video') else None,
             'copies': copies if state != 'error' else 1,
         })
     return out

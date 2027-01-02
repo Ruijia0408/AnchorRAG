@@ -8,12 +8,12 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
-import threading
 import time
 import uuid
 import zipfile
 
 from dbcore import BACKGROUND, ENGINE, ROOT, read_json, write_json
+from inference_runtime import request_deadline, stop_process
 
 WHEELS = {
     "cp312": [
@@ -154,19 +154,11 @@ class Engine:
 
     def close(self):
         p, self.proc = self.proc, None
-        if p:
-            try:
-                p.stdin.close()
-            except OSError:
-                pass
-            try:
-                p.wait(3)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
-            p.stdout.close()
-        self.slot.release()
-        self.cpu = None
+        try:
+            stop_process(p)
+        finally:
+            self.slot.release()
+            self.cpu = None
 
     def gpu(self, buf, text, offset):
         import asr_policy
@@ -181,21 +173,21 @@ class Engine:
         if self.proc is None:
             if not self.slot.acquire():
                 raise RuntimeError('GPU 暂不可用')
-            self.proc = subprocess.Popen(
-                [sys.executable, '-B', '-X', 'utf8', str(ROOT / 'align_dml.py'), str(self.device[0])],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                self.proc = subprocess.Popen(
+                    [sys.executable, '-B', '-X', 'utf8', str(ROOT / 'align_dml.py'), str(self.device[0])],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+            except BaseException:
+                self.slot.release()
+                raise
             self.next_check = time.monotonic() + 20
         meta = json.dumps([text,offset], ensure_ascii=False).encode()
         p = self.proc
-        timer = threading.Timer(90,p.kill)
-        timer.start()
-        try:
+        with request_deadline(p, 90):
             p.stdin.write(struct.pack('<II',len(meta),len(buf)) + meta + buf)
             p.stdin.flush()
             return json.loads(p.stdout.readline(2**20))
-        finally:
-            timer.cancel()
 
     def align(self, buf, text, offset, pending):
         import qalign

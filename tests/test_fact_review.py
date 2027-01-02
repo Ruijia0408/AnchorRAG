@@ -27,6 +27,68 @@ class Review(unittest.TestCase):
         self.assertEqual(result['items'][0]['method'], 'cross_file')
         self.assertEqual(self.r.review('样品质量为10 mg [c.txt] p.1', docs, [], mode='rules')['review'], [1])
 
+    def test_headings_short_math_tables_and_supplement_boundaries(self):
+        body = ('## 实验记录\n## 1. 样品质量为20 mg\n'
+                '- **补充知识：**外部信息。样品质量为20 mg。\n'
+                '| 名称 | 结论 |\n|---|---|\n|甲|样品质量为20 mg|\n'
+                'x=2。实验完成。（第1页）')
+        result = self.r.review(body, [self.source('样品质量为10 mg。实验完成。')], [],
+                               mode='rules', amount=20)
+        self.assertEqual([(x['line'], x['status']) for x in result['items']],
+                         [(2,'contradicted'), (3,'supplement'), (3,'contradicted'),
+                          (6,'unverified'), (7,'unverified'), (7,'supported')])
+        self.assertEqual(result['coverage'], dict(total=6, processed=6, supported=1,
+                         supplements=1, pending=0, needs_review=4, start=1, end=6))
+        for heading in ['水在任何气压下都在100°C沸腾', '光合作用产生氧气']:
+            self.assertEqual(next(self.r.atoms('## '+heading))[0]['claim'], heading)
+        self.assertEqual([x['extra'] for x,_ in self.r.atoms('补充知识：课外说明，但实验完成。')], [True,False])
+
+    def test_citations_bound_to_sentence_and_unit_file(self):
+        import summary_validation as v
+        docs = [self.source('样品质量为10 mg。'), self.source('样品质量为20 mg。', n=2)]
+        body = '样品质量为20 mg [a.txt] p.1。样品质量为10 mg [a.txt] p.2。'
+        result = self.r.review(body, docs, [], mode='rules')
+        self.assertEqual([x['status'] for x in result['items']], ['contradicted']*2)
+        audit = v.fact_audit(body)
+        for s in docs:
+            audit.add(s.text, s.loc)
+        self.assertEqual(len(audit.result()['fact_conflicts']), 2)
+        shared = list(self.r.atoms('实验完成。样品质量为10 mg。 [a.txt] p.1'))
+        self.assertEqual(shared[0][1], shared[1][1])
+        wrong = '样品质量为10 mg [b.txt] 单元1'
+        self.assertTrue(v.references(wrong, [('a.txt',1,2,0)], 1,2)[1])
+        self.assertEqual(self.r.review(wrong, docs, [], mode='rules')['review'], [1])
+
+    def test_symbol_identity_and_semantic_quantity_guard(self):
+        for source, claim in [('结果为x²','结果为x2'), ('结果为x₂','结果为x2'),
+                              ('Co质量为10 mg','CO质量为10 mg')]:
+            result = self.r.review(claim, [self.source(source)], [], mode='rules')
+            self.assertEqual(result['items'][0]['status'], 'unverified')
+        for quote in ('10 mg', '20 g', '20 mL'):
+            self.assertEqual(self.r._label('样品质量为20 mg', 'supported', quote), 'insufficient')
+        self.assertEqual(self.r._label('样品质量为20 mg', 'supported', '0.02 g'), 'supported')
+
+    def test_flagged_evidence_and_card_dominance(self):
+        source = self.source('样品质量为10 mg。')
+        source.loc.update(basis='asr', warning='uncertain')
+        claim = '样品质量为20 mg'
+        self.assertEqual(self.r.review(claim, [source], [], mode='rules')['items'][0]['status'], 'unverified')
+        notes = [self.source(claim, n=i) for i in range(1,11)]
+        for s in notes:
+            s.loc.update(basis='card')
+        self.assertEqual(self.r.review(claim, notes, [], mode='rules')['review'], [1])
+        result = self.r.review(claim, notes+[self.source('样品质量为10 mg。', n=11)], [], mode='rules')
+        self.assertEqual(result['items'][0]['status'], 'contradicted')
+
+    def test_invalid_cache_and_model_indices(self):
+        import fact_model as m
+        with patch.object(m, 'identity', return_value=['test']), \
+                patch.object(m, '_memo', return_value=['insufficient',1,0,2]), \
+                patch.object(m, '_infer', return_value=dict(index=-1, status='supported', quote='原文')):
+            judge = m.Judge([])
+            self.assertIsNone(judge.decide('陈述', ['原文']))
+            self.assertEqual((judge.calls, judge.hits), (1,0))
+
     def test_unavailable(self):
         x = self.r.review('加热能加快反应。', [self.source('温度升高能提高反应速率。')], [], mode='rules')
         self.assertEqual(x['items'][0]['status'], 'unverified')
@@ -86,3 +148,5 @@ class Review(unittest.TestCase):
             self.assertEqual(report['review'],[3])
             self.assertEqual(report['counts']['supported'],2)
             self.assertEqual(report['next_start'],4)
+            self.assertEqual(report['coverage']['pending'], 1)
+            self.assertEqual(report['coverage']['needs_review'], 1)

@@ -55,7 +55,13 @@ def viewed(path, page: int, h: str) -> None:
 
 def save_visual_check(file: str, page: int, note: str, state: str = 'partial') -> dict:
     """仅轻量直读，先read_pages再original_image。file为相对文件，page为文件页。note注明核对位置、原图所见和差异，不能只填已读。仅全页风险已逐一核实传resolved，未解或仅部分用partial。撤销传revoke和理由。"""
-    import library3
+    from functools import partial
+    from course_store import db
+    from dbcore import DB_PATH
+    from pages3 import bulk_cues
+    import page_reader
+
+    connection = partial(db, DB_PATH)
 
     p = (docs / file).resolve()
     if not p.is_relative_to(docs.resolve()) or not p.is_file() or page < 1:
@@ -70,11 +76,11 @@ def save_visual_check(file: str, page: int, note: str, state: str = 'partial') -
     if not prior or (state != 'revoke' and prior != receipt):
         raise ValueError('请在本服务先直读该页并查看原图')
 
-    now = library3.read_pages(file, page, page)['pages']
+    now = page_reader.read(file, page, page, db=connection, bulk_cues=bulk_cues)['pages']
     with lock:
         if not now or not now[0].get('level') or prior != seen.get(k) or prior[0] != key(p):
             raise ValueError('证据变化，请重新核图')
-        with library3.db() as conn:
+        with connection() as conn:
             schema(conn)
             conn.execute('insert into lite_visual values(?,?,?,?,?,?)', (*k, prior[1], time.time_ns(), state, note))
         opened.pop(k, None)
